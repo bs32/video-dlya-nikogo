@@ -14,6 +14,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Validate PowerShell syntax
@@ -26,10 +27,15 @@ jobs:
         shell: cmd
         run: tools\build.cmd
       - name: Smoke check and SHA256
+        timeout-minutes: 2
         shell: powershell
         run: |
           $exe = (Resolve-Path 'dist/Video-dlya-nikogo.exe').Path
-          $p = Start-Process $exe -ArgumentList '--self-check' -Wait -PassThru
+          $p = Start-Process -FilePath $exe -ArgumentList '--self-check' -PassThru
+          if (-not $p.WaitForExit(30000)) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            throw 'Embedded payload self-check timed out after 30 seconds'
+          }
           if ($p.ExitCode -ne 0) { throw 'Embedded payload self-check failed' }
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $(Split-Path $exe -Leaf)" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
