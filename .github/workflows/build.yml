@@ -14,18 +14,37 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Validate PowerShell syntax
         shell: powershell
         run: |
-          $tokens = $null; $errors = $null
-          $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'src/Video.ps1').Path, [ref]$tokens, [ref]$errors)
-          if ($errors.Count) { $errors | Format-List; exit 1 }
-      - name: Build native x64 wrapper
+          Get-ChildItem src,tools -Filter *.ps1 -Recurse | ForEach-Object {
+            $tokens = $null; $errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors.Count) { throw ($errors | Out-String) }
+          }
+      - name: Build portable x64 EXE
         shell: cmd
         run: tools\build.cmd
+      - name: Prepare media tools and synthetic fixture
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'FFmpeg install failed' }
+            $env:PATH += ';C:\ProgramData\chocolatey\bin'
+          }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\media-tools" | Out-Null
+          Invoke-WebRequest 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile "$env:RUNNER_TEMP\media-tools\yt-dlp.exe"
+          "$env:RUNNER_TEMP\media-tools" | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+          ffmpeg -hide_banner -nostdin -n -f lavfi -i 'testsrc2=size=320x180:rate=25' -f lavfi -i 'sine=frequency=440:sample_rate=44100' -t 3 -c:v libx264 -pix_fmt yuv420p -c:a aac "$env:RUNNER_TEMP\fixture.mp4"
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture creation failed' }
+      - name: Test three modes and preservation of existing files
+        shell: powershell
+        timeout-minutes: 5
+        run: tools/Test-App.ps1 -TestFile "$env:RUNNER_TEMP\fixture.mp4"
       - name: Smoke check and SHA256
         timeout-minutes: 2
         shell: powershell
@@ -37,15 +56,21 @@ jobs:
             throw 'Embedded payload self-check timed out after 30 seconds'
           }
           if ($p.ExitCode -ne 0) { throw 'Embedded payload self-check failed' }
+          $preview = Start-Process -FilePath $exe -ArgumentList '-NoShow' -PassThru -WindowStyle Hidden
+          if (-not $preview.WaitForExit(30000)) { $preview.Kill(); throw 'GUI initialization timed out' }
+          $preview.Refresh()
+          if ($preview.ExitCode -ne 0) { throw 'GUI initialization failed' }
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $(Split-Path $exe -Leaf)" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
           name: Video-dlya-nikogo-x64
-          path: dist/*
+          path: |
+            dist/Video-dlya-nikogo.exe
+            dist/SHA256SUMS.txt
           if-no-files-found: error
   release:
-    if: startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Publish v0.1.0') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     needs: build
     runs-on: windows-latest
     permissions:
@@ -68,5 +93,5 @@ jobs:
           if ($LASTEXITCODE -eq 0) { Write-Host "Release already exists: $tag"; exit 0 }
           $assets = @(Get-ChildItem dist -File | ForEach-Object FullName)
           if ($assets.Count -ne 2) { throw 'Expected EXE and SHA256SUMS.txt' }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title "Видео для никого $tag" --notes "Experimental Windows x64 portable interface. Requires local media tools. GUI and media download are not yet validated on Windows."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title "Видео для никого $tag" --notes "Windows x64 portable interface with Russian UI and dark theme. Video, audio and combined modes tested on a synthetic fixture. Requires external yt-dlp and FFmpeg; Deno is needed by some sources. Does not bypass DRM or access restrictions."
           if ($LASTEXITCODE -ne 0) { throw 'Release creation failed' }
