@@ -1,0 +1,16 @@
+/build/
+/dist/
+*.exe
+*.dll
+*.part
+*.mp4
+*.webm
+*.mkv
+*.mp3
+*.m4a
+*.opus
+*.wav
+*.flac
+*.log
+.env
+settings.json
