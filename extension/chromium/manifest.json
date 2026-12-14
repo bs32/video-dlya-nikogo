@@ -1,0 +1,18 @@
+{
+  "name": "Видео для никого — связь с приложением",
+  "version": "0.2.0",
+  "description": "Передача сеанса текущего сайта в локальное приложение только по вашему согласию.",
+  "permissions": [
+    "activeTab",
+    "cookies",
+    "nativeMessaging"
+  ],
+  "manifest_version": 3,
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxrzrn0qu8arvpD4ufWYLxtsuhLcq4WaWAstH0A5+8mRAXk4Wek/OkGLFDeHZmzTZViyPsSeo8+GYgCpgq6wMj7aRQLrois80vDVNjRa27rgA8bv3A69mtxYzlrJJJvfE38Yz4mUcyow8E1LVqGnOcFQb3hyBGAhvSZUOT52IjczLIli8FzfMqOO29PQ7VDOiS9jkME9lUWI814kS9FzvRlmPoXj47OFd3D3zN3j8GPOYXlkbH6wUWLip1Wp7qoHR4qALiiUYrJdavlPu1u6aBOtwuSyWLhfJkT1EJ3FLS72EptXfQdZQ2Wgc/r6/Fx++LLRVzXwvxFBVgtqaMuJ7dQIDAQAB",
+  "optional_host_permissions": [
+    "https://*/*"
+  ],
+  "action": {
+    "default_popup": "popup.html"
+  }
+}

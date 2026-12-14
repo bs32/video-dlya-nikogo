@@ -15,13 +15,15 @@ public sealed class MediaJob : IDisposable {
  public bool CleanupFailed { get; private set; }
  private string tempParent;
  public void Start(string exe, string args) { Start(exe,args,false); }
- public void Start(string exe, string args, bool browserSession) {
+ public void Start(string exe, string args, bool browserSession) { Start(exe,args,browserSession,null); }
+ public void Start(string exe, string args, bool browserSession, string sessionCookies) {
   var i = new ProcessStartInfo(exe,args) { UseShellExecute=false, CreateNoWindow=true, RedirectStandardOutput=true, RedirectStandardError=true, StandardOutputEncoding=Encoding.UTF8, StandardErrorEncoding=Encoding.UTF8 };
   if(browserSession) {
    tempParent=System.IO.Path.GetFullPath(System.IO.Path.GetTempPath());
    PrivateTemp=System.IO.Path.Combine(tempParent,"VideoDlyaNikogo-session-"+Guid.NewGuid().ToString("N"));
    System.IO.Directory.CreateDirectory(PrivateTemp);
    i.EnvironmentVariables["TEMP"]=PrivateTemp; i.EnvironmentVariables["TMP"]=PrivateTemp;
+   if(sessionCookies!=null){var cookieFile=System.IO.Path.Combine(PrivateTemp,"browser-session.txt");System.IO.File.WriteAllText(cookieFile,sessionCookies,new UTF8Encoding(false));i.Arguments=i.Arguments.Replace("__VDN_SESSION_COOKIES__",cookieFile);}
   }
   P = new Process(); P.StartInfo=i;
   P.OutputDataReceived += (s,e)=>{if(e.Data!=null)Lines.Enqueue(e.Data);};
@@ -52,6 +54,7 @@ public sealed class MediaJob : IDisposable {
 # Browser session use is opt-in per operation; no credentials are stored in settings.
 $script:runtimeCache=@{}; $script:runtime=$null; $script:diagnostic=$null
 $script:browserGrant=$null; $script:privateLogValues=New-Object 'System.Collections.Generic.List[string]'
+$script:extensionSession=$null;$script:preparedExtensionSession=$null
 $script:nameEdited=$false;$script:settingAutoName=$false;$script:lastLinkEdit=Get-Date;$script:attemptedTitleUrl=''
 $script:job=$null; $script:queue=New-Object 'System.Collections.Generic.Queue[object]'; $script:cancelled=$false; $script:manifest=$null; $script:both=$false; $script:phase=''; $script:current=$null; $script:audioTemps=New-Object 'System.Collections.Generic.List[string]'
 $script:homeDir=if($env:VIDEO_PORTABLE_HOME){$env:VIDEO_PORTABLE_HOME}else{$PSScriptRoot}
@@ -60,7 +63,7 @@ $script:settings=@{}
 try{if(Test-Path -LiteralPath $script:settingsPath){$j=Get-Content -LiteralPath $script:settingsPath -Raw -Encoding UTF8|ConvertFrom-Json;foreach($p in $j.PSObject.Properties){$script:settings[$p.Name]=$p.Value}}}catch{}
 function Color($s){[Drawing.ColorTranslator]::FromHtml($s)}
 $bg=Color '#10151F';$panel=Color '#192331';$ink=Color '#E9EFF8';$muted=Color '#A6B6C9';$accent=Color '#51D6BA';$field=Color '#243245'
-$f=New-Object Windows.Forms.Form;$f.Text='Видео для никого  •  v0.1.2';$f.StartPosition='CenterScreen';$f.ClientSize=New-Object Drawing.Size(1120,790);$f.BackColor=$bg;$f.ForeColor=$ink;$f.Font=New-Object Drawing.Font('Segoe UI',10);$f.AutoScaleMode='Dpi';$f.AutoScroll=$true;$f.MaximizeBox=$false;$f.FormBorderStyle='Sizable';$f.AutoScrollMinSize=New-Object Drawing.Size(1120,790);$f.MinimumSize=New-Object Drawing.Size(700,500)
+$f=New-Object Windows.Forms.Form;$f.Text='Видео для никого  •  v0.2.0';$f.StartPosition='CenterScreen';$f.ClientSize=New-Object Drawing.Size(1120,790);$f.BackColor=$bg;$f.ForeColor=$ink;$f.Font=New-Object Drawing.Font('Segoe UI',10);$f.AutoScaleMode='Dpi';$f.AutoScroll=$true;$f.MaximizeBox=$false;$f.FormBorderStyle='Sizable';$f.AutoScrollMinSize=New-Object Drawing.Size(1120,790);$f.MinimumSize=New-Object Drawing.Size(700,500)
 function Place($parent,$control,$x,$y,$w,$h){$control.Location=New-Object Drawing.Point($x,$y);$control.Size=New-Object Drawing.Size($w,$h);$parent.Controls.Add($control);$control}
 function Label($parent,$text,$x,$y,$w,$h=24,$size=10,$color=$muted){$c=New-Object Windows.Forms.Label;$c.Text=$text;$c.ForeColor=$color;$c.Font=New-Object Drawing.Font('Segoe UI',$size);Place $parent $c $x $y $w $h}
 function Box($parent,$text,$x,$y,$w,$h=27){$c=New-Object Windows.Forms.TextBox;$c.Text=$text;$c.BackColor=$field;$c.ForeColor=$ink;$c.BorderStyle='FixedSingle';Place $parent $c $x $y $w $h}
@@ -84,15 +87,24 @@ $basic=New-Object Windows.Forms.TabPage;$basic.Text='Основные';$basic.Ba
 $advanced=New-Object Windows.Forms.TabPage;$advanced.Text='Дополнительно';$advanced.BackColor=$panel;$advanced.ForeColor=$ink
 $tabs.TabPages.Add($basic);$tabs.TabPages.Add($advanced)
 $authTab=New-Object Windows.Forms.TabPage;$authTab.Text='Авторизация';$authTab.BackColor=$panel;$authTab.ForeColor=$ink;$tabs.TabPages.Add($authTab)
+$extensionTab=New-Object Windows.Forms.TabPage;$extensionTab.Text='Расширение';$extensionTab.BackColor=$panel;$extensionTab.ForeColor=$ink;$tabs.TabPages.Add($extensionTab)
+$null=Label $extensionTab 'Настройка расширения без магазина' 12 10 468 28 12 $accent
+$extensionBrowser=Combo $extensionTab @('Chrome','Opera','Firefox','Edge') 0 12 47 468
+$extensionPrepare=Button $extensionTab 'Подготовить' 12 90 145
+$extensionFolder=Button $extensionTab 'Открыть папку' 167 90 150
+$extensionPage=Button $extensionTab 'Инструкция' 327 90 153
+$extensionStatus=Label $extensionTab 'Все файлы уже встроены в Portable EXE.' 12 135 468 48 10 $ink
+$extensionHelp=Label $extensionTab '' 12 190 468 140 10 $muted
+$extensionForget=Button $extensionTab 'Забыть полученный сеанс' 12 340 468
 $useBrowser=Check $authTab 'Использовать вход на сайт из браузера' 12 10 470
-$null=Label $authTab 'Браузер, в котором вы уже авторизованы' 12 44 468
-$authBrowser=Combo $authTab @('Выберите браузер','Chrome','Edge','Firefox','Opera','Brave','Vivaldi','Chromium') 0 12 70 468
-$null=Label $authTab 'Профиль: имя или полный путь (необязательно)' 12 110 468
-$authProfile=Box $authTab '' 12 136 355
-$authBrowse=Button $authTab 'Папка…' 377 133 103
-$null=Label $authTab 'Пусто — yt-dlp выберет профиль браузера автоматически. Для Opera GX укажите полный путь к его профилю.' 12 176 468 48 9
-$null=Label $authTab 'Перед «Форматы» и «Скачать» будет отдельный запрос согласия. Можно использовать отдельный профиль браузера только для нужного аккаунта.' 12 233 468 60 10
-$null=Label $authTab 'Экспорт cookie-файла не выполняется. yt-dlp может временно копировать базу cookies; папка операции очищается после завершения/отмены. При аварии файлы могут остаться в TEMP.' 12 300 468 90 9
+$authMethod=Combo $authTab @('Чтение профиля браузера','Сеанс из расширения') 0 12 45 468
+$null=Label $authTab 'Браузер (для чтения профиля)' 12 85 468
+$authBrowser=Combo $authTab @('Выберите браузер','Chrome','Edge','Firefox','Opera','Brave','Vivaldi','Chromium') 0 12 110 468
+$null=Label $authTab 'Профиль: имя или полный путь (необязательно)' 12 150 468
+$authProfile=Box $authTab '' 12 176 355
+$authBrowse=Button $authTab 'Папка…' 377 173 103
+$null=Label $authTab 'При ошибках чтения/DPAPI используйте вкладку «Расширение». Полученный от него сеанс применяется только к переданной ссылке и одной операции, не более 5 минут.' 12 215 468 72 9
+$null=Label $authTab 'Перед действием требуется отдельное согласие. Временные файлы удаляются при завершении/отмене; аварийный выход может оставить файлы в TEMP. Пустой профиль выбирается самим yt-dlp.' 12 300 468 90 9
 $null=Label $basic 'Что сохранить' 12 10 470
 $mode=Combo $basic @('Видео со звуком','Только аудио','Видео + отдельное аудио') 0 12 34 468
 $null=Label $basic 'Разрешение (максимум)' 12 72 225
@@ -137,7 +149,7 @@ $bar=New-Object Windows.Forms.ProgressBar;$bar.Minimum=0;$bar.Maximum=100;[void]
 $start=Button $f 'Скачать' 24 735 265 40 $true
 $cancel=Button $f 'Остановить' 299 735 156 40;$cancel.Enabled=$false
 $open=Button $f 'Открыть папку' 465 735 160 40
-$null=Label $f 'v0.1.2  •  Windows x64  •  Локальные инструменты' 650 746 446 24 9
+$null=Label $f 'v0.2.0  •  Windows x64  •  Локальные инструменты' 650 746 446 24 9
 function Protect-LogText([string]$Text){
     $safe=[regex]::Replace($Text,'(?im)\b(Cookie|Set-Cookie|Authorization|Proxy-Authorization)\s*:[^\r\n]*','$1: [скрыто]')
     foreach($value in $script:privateLogValues){if($value){$safe=$safe.Replace($value,'[профиль скрыт]')}}
@@ -222,6 +234,10 @@ function Assert-RequestPrerequisites([string]$Value){
     }
 }
 function Get-BrowserChoice {
+    if($authMethod.SelectedIndex -eq 1){
+        if(-not $script:extensionSession -or (([datetime]::UtcNow)-$script:extensionSession.ReceivedUtc).TotalMinutes -ge 5){$script:extensionSession=$null;throw 'Передайте свежий сеанс из расширения на странице нужного ролика.'}
+        return [pscustomobject]@{Browser='расширение';Profile='';Selector='';Session=$script:extensionSession}
+    }
     $names=@('','chrome','edge','firefox','opera','brave','vivaldi','chromium')
     $browser=$names[$authBrowser.SelectedIndex]
     if(-not $browser){throw 'На вкладке «Авторизация» выберите браузер, в котором вы авторизованы.'}
@@ -234,6 +250,7 @@ function Get-BrowserChoice {
 function Get-BrowserConsentText($Choice,[uri]$Target,[string]$Operation){
     $action=if($Operation -eq 'formats'){'получение названия и списка форматов'}else{'скачивание выбранного ролика/плейлиста'}
     $profile=if($Choice.Profile){$Choice.Profile}else{'автоматический выбор yt-dlp (возможно, последний использованный профиль)'}
+    if($Choice.Browser -eq 'расширение'){return "Разрешить $action с сеансом, переданным расширением?`r`n`r`nСсылка: $($Target.AbsoluteUri)`r`n`r`nБудут использованы только переданные cookies этого сайта. База браузера не читается. Для yt-dlp создаётся временный cookie-файл в папке операции; после завершения/отмены он удаляется. После аварии файлы могут остаться в TEMP.`r`n`r`nДа — использовать сеанс только для этой операции. Нет — отменить запрос. Вход не гарантирует доступ к материалу."}
     if($Choice.Browser -eq 'firefox'){$profile+='; cookies всех контейнеров этого профиля'}
     return "Разрешить $action с вашим входом в браузере?`r`n`r`nБраузер: $($Choice.Browser)`r`nПрофиль: $profile`r`nСайт запроса: $($Target.DnsSafeHost)`r`nСсылка: $($Target.AbsoluteUri)`r`n`r`nyt-dlp прочитает cookies выбранного профиля. База может содержать cookies других сайтов; при запросах подходящие cookies передаются серверам источника и его медиасервисов. Лучше использовать отдельный профиль только для нужного аккаунта.`r`n`r`nCookie-файл не экспортируется. yt-dlp может временно скопировать базу в папку операции; она удаляется после завершения/отмены. Аварийный выход может оставить файлы в TEMP. Значения cookies не показываются в журнале. Согласие и выбор профиля не сохраняются после закрытия приложения.`r`n`r`nДа — разрешить только эту операцию. Нет — отменить операцию без чтения cookies. Для следующего запроса потребуется новое согласие. Авторизация не гарантирует доступ к материалу."
 }
@@ -248,6 +265,7 @@ function Request-BrowserAuthorization([string]$Value,[string]$Operation){
     [uri]$target=$Value
     if($target.Scheme -ne 'https'){throw 'Вход из браузера поддерживается только для HTTPS-ссылок. Для других ссылок выключите его на вкладке «Авторизация».'}
     $choice=Get-BrowserChoice
+    if($choice.Browser -eq 'расширение' -and -not [string]::Equals($choice.Session.url,$target.AbsoluteUri,[StringComparison]::Ordinal)){throw 'Сеанс расширения относится к другой ссылке. Передайте текущую страницу заново.'}
     if(-not (Confirm-BrowserSession $choice $target $Operation)){
         throw (New-Object OperationCanceledException('Авторизация отменена. Запрос не запускался.'))
     }
@@ -258,11 +276,16 @@ function Get-BrowserAuthorizationArgs($Authorization,[string]$Value,[string]$Ope
     if($null -eq $Authorization){$script:browserGrant=$null;return @('--no-cookies-from-browser')}
     $granted=$script:browserGrant; $script:browserGrant=$null
     if($null -eq $granted -or -not [object]::ReferenceEquals($Authorization,$granted) -or -not [string]::Equals($granted.Target,$Value,[StringComparison]::Ordinal) -or $granted.Operation -ne $Operation){throw 'Согласие на авторизацию отсутствует, уже использовано или относится к другой операции. Повторите запрос.'}
+    if($granted.Choice.Browser -eq 'расширение'){
+        if((([datetime]::UtcNow)-$granted.Choice.Session.ReceivedUtc).TotalMinutes -ge 5){$script:extensionSession=$null;throw 'Сеанс расширения истёк. Передайте его заново.'}
+        $script:preparedExtensionSession=$granted.Choice.Session;$script:extensionSession=$null
+        return @('--no-cookies-from-browser','--cookies','__VDN_SESSION_COOKIES__')
+    }
     if($granted.Choice.Profile){$script:privateLogValues.Add($granted.Choice.Selector);$script:privateLogValues.Add($granted.Choice.Profile)}
     return @('--cookies-from-browser',$granted.Choice.Selector)
 }
 function Handle-RequestError($Exception){
-    $script:browserGrant=$null
+    $script:browserGrant=$null;$script:preparedExtensionSession=$null;$script:queue.Clear()
     if($Exception -is [OperationCanceledException]){$status.Text=$Exception.Message;Say $Exception.Message;return}
     ErrorBox $Exception.Message
 }
@@ -270,7 +293,7 @@ function Get-TaskLogArguments([string[]]$Arguments){
     $safe=New-Object 'System.Collections.Generic.List[string]'
     for($i=0;$i -lt $Arguments.Count;$i++){
         $safe.Add((Quote-Arg $Arguments[$i]))
-        if($Arguments[$i] -eq '--cookies-from-browser' -and $i+1 -lt $Arguments.Count){$i++;$safe.Add((Quote-Arg '[выбранный профиль]'))}
+        if($Arguments[$i] -in @('--cookies-from-browser','--cookies') -and $i+1 -lt $Arguments.Count){$i++;$safe.Add((Quote-Arg '[данные сеанса скрыты]'))}
     }
     return ($safe -join ' ')
 }
@@ -368,11 +391,18 @@ function Quote-Arg([string]$s){# Windows CommandLineToArgvW-compatible quoting; 
 }
 function Valid-Url{ [Uri]$u=$null;if(-not [Uri]::TryCreate($url.Text.Trim(),[UriKind]::Absolute,[ref]$u) -or $u.Scheme -notin @('http','https') -or -not $u.Host){throw 'Вставьте корректную ссылку http:// или https://.'};$u.AbsoluteUri }
 function Set-Busy([bool]$b){foreach($c in @($start,$inspect,$toolsBtn,$paste,$url,$tabs,$browse)){$c.Enabled=-not $b};$cancel.Enabled=$b}
-function Add-Task([string]$exe,[string[]]$argv,[string]$label,[string]$tempPath='', [string]$finalPath='', [string]$sourceUrl=''){$script:queue.Enqueue([pscustomobject]@{Exe=$exe;Args=$argv;Label=$label;TempPath=$tempPath;FinalPath=$finalPath;SourceUrl=$sourceUrl})}
+function Add-Task([string]$exe,[string[]]$argv,[string]$label,[string]$tempPath='', [string]$finalPath='', [string]$sourceUrl=''){
+    $session=$null
+    if($argv -contains '__VDN_SESSION_COOKIES__'){
+        $session=$script:preparedExtensionSession
+        if(-not $session -or -not [string]::Equals($session.url,$sourceUrl,[StringComparison]::Ordinal)){throw 'Сеанс расширения не соответствует ссылке.'}
+    }
+    $script:queue.Enqueue([pscustomobject]@{Exe=$exe;Args=$argv;Label=$label;TempPath=$tempPath;FinalPath=$finalPath;SourceUrl=$sourceUrl;Session=$session})
+}
 function Clean-Manifest{if($script:manifest -and (Test-Path -LiteralPath $script:manifest)){Remove-Item -LiteralPath $script:manifest -Force -ErrorAction SilentlyContinue};$script:manifest=$null}
 function Save-Settings{try{$dir=Split-Path -Parent $script:settingsPath;[void](New-Item -ItemType Directory -Force -Path $dir);@{folder=$folder.Text}|ConvertTo-Json|Set-Content -LiteralPath $script:settingsPath -Encoding UTF8}catch{Say '[Параметры] Не удалось сохранить папку.'}}
 function Clean-AudioTemps{foreach($p in $script:audioTemps){if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue}};$script:audioTemps.Clear()}
-function Finish-Job([bool]$ok,[string]$msg){$script:browserGrant=$null;if($ok -and $script:sessionCleanupFailed){$msg='Операция завершена; временная папка сеанса не удалена. См. журнал.'};$script:queue.Clear();Clean-AudioTemps;Clean-Manifest;$script:both=$false;$status.Text=$msg;$bar.Style='Continuous';$bar.Value=if($ok){100}else{0};Set-Busy $false;Say ('[ИТОГ] '+$msg);Detect}
+function Finish-Job([bool]$ok,[string]$msg){$script:browserGrant=$null;$script:preparedExtensionSession=$null;$script:current=$null;if($ok -and $script:sessionCleanupFailed){$msg='Операция завершена; временная папка сеанса не удалена. См. журнал.'};$script:queue.Clear();Clean-AudioTemps;Clean-Manifest;$script:both=$false;$status.Text=$msg;$bar.Style='Continuous';$bar.Value=if($ok){100}else{0};Set-Busy $false;Say ('[ИТОГ] '+$msg);Detect}
 function Next-Task{
     if($script:queue.Count -eq 0){
         if($script:phase -like 'WinGet:*'){
@@ -386,7 +416,14 @@ function Next-Task{
     $t=$script:queue.Dequeue();$script:current=$t;$script:phase=$t.Label;$script:diagnostic=$null
     $status.Text=$t.Label;$bar.Style='Marquee';$argLine=Get-TaskLogArguments $t.Args
     Say ('> '+(Quote-Arg $t.Exe)+' '+$argLine);$script:job=New-Object MediaJob
-    try{$script:job.Start($t.Exe,(($t.Args|ForEach-Object{Quote-Arg $_}) -join ' '),($t.Args -contains '--cookies-from-browser'))}catch{Dispose-MediaJob;$script:job=$null;Finish-Job $false $_.Exception.Message}
+    try{
+        $cookieText=$null
+        if($t.Session){
+            if((([datetime]::UtcNow)-$t.Session.ReceivedUtc).TotalMinutes -ge 5){throw 'Сеанс расширения истёк. Передайте его заново.'}
+            $cookieText=[VideoBridge.Protocol]::CookiesText($t.Session)
+        }
+        $script:job.Start($t.Exe,(($t.Args|ForEach-Object{Quote-Arg $_}) -join ' '),($t.Args -contains '--cookies-from-browser' -or $t.Args -contains '--cookies'),$cookieText)
+    }catch{Dispose-MediaJob;$script:job=$null;Finish-Job $false $_.Exception.Message}finally{$cookieText=$null}
 }
 function Start-Queue{$script:browserGrant=$null;$script:sessionCleanupFailed=$false;$script:cancelled=$false;Set-Busy $true;$bar.Value=0;Next-Task}
 function Get-VideoArgs{ $h=@('','2160','1440','1080','720','480','360')[$res.SelectedIndex];$cap=if($h){'[height<='+$h+']'}else{''};$ctr=@('mp4','mp4','mkv','webm')[$container.SelectedIndex];switch($container.SelectedIndex){0{$sel="bv[ext=mp4][vcodec^=?avc1]$cap+ba[ext=m4a]/b[ext=mp4][vcodec^=?avc1]$cap"};1{$sel="bv[ext=mp4]$cap+ba[ext=m4a]/b[ext=mp4]$cap"};2{$sel="bv$cap+ba/b$cap"};3{$sel="bv[ext=webm]$cap+ba[ext=webm]/b[ext=webm]$cap"}};if($format.Text.Trim()){$sel=$format.Text.Trim()};@('-f',$sel,'--merge-output-format',$ctr,'--remux-video',$ctr) }
@@ -407,14 +444,20 @@ $mode.Add_SelectedIndexChanged({$v=$mode.SelectedIndex -ne 1;$a=$mode.SelectedIn
 $playlist.Add_CheckedChanged({$range.Enabled=$playlist.Checked});$subs.Add_CheckedChanged({$lang.Enabled=$subs.Checked;$autosubs.Enabled=$subs.Checked})
 $audio.Add_SelectedIndexChanged({$quality.Enabled=($mode.SelectedIndex -ne 0 -and $audio.SelectedItem -notin @('WAV','FLAC'))})
 $f.Add_FormClosing({param($sender,$e)if($script:job){if([Windows.Forms.MessageBox]::Show($f,'Остановить текущую операцию и закрыть окно?','Выход','YesNo','Question') -ne 'Yes'){$e.Cancel=$true;return};try{$script:job.Stop();Dispose-MediaJob}catch{};$script:job=$null};$titleTimer.Stop();$timer.Stop();Clean-Manifest;Clean-AudioTemps;Save-Settings})
-$useBrowser.Add_CheckedChanged({$authBrowser.Enabled=$useBrowser.Checked;$authProfile.Enabled=$useBrowser.Checked;$authBrowse.Enabled=$useBrowser.Checked})
+function Update-AuthControls {
+    $authMethod.Enabled=$useBrowser.Checked
+    $readProfile=$useBrowser.Checked -and $authMethod.SelectedIndex -eq 0
+    $authBrowser.Enabled=$readProfile;$authProfile.Enabled=$readProfile;$authBrowse.Enabled=$readProfile
+}
+$useBrowser.Add_CheckedChanged({Update-AuthControls})
+$authMethod.Add_SelectedIndexChanged({Update-AuthControls})
 $authBrowse.Add_Click({
     $picker=New-Object Windows.Forms.FolderBrowserDialog
     $picker.Description='Выберите папку профиля браузера, где вы уже авторизованы. Cookies будут прочитаны только после отдельного согласия на операцию.'
     $picker.ShowNewFolderButton=$false
     try{if($picker.ShowDialog($f) -eq 'OK'){$authProfile.Text=$picker.SelectedPath}}finally{$picker.Dispose()}
 })
-$authBrowser.Enabled=$false;$authProfile.Enabled=$false;$authBrowse.Enabled=$false
+Update-AuthControls
 $name.Add_TextChanged({if(-not $script:settingAutoName){$script:nameEdited=-not [string]::IsNullOrWhiteSpace($name.Text)}})
 $url.Add_TextChanged({
     $script:lastLinkEdit=Get-Date;$script:attemptedTitleUrl=''
@@ -429,5 +472,47 @@ $titleTimer.Add_Tick({
 })
 $audio.Enabled=$false;$quality.Enabled=$false;$range.Enabled=$false;$lang.Enabled=$false;$autosubs.Enabled=$false
 Detect;Say 'Вставьте ссылку, выберите режим и папку. Для просмотра доступных дорожек нажмите «Форматы».';Say 'Вход из браузера используется только после отдельного согласия на вкладке «Авторизация». DRM не обходится.'
+function Get-ExtensionBrowser { @('chrome','opera','firefox','edge')[$extensionBrowser.SelectedIndex] }
+function Update-ExtensionHelp {
+    $browser=Get-ExtensionBrowser
+    $extensionHelp.Text=if($browser -eq 'firefox'){'1. Нажмите «Подготовить». 2. Откройте about:debugging → Этот Firefox → Загрузить временное дополнение → manifest.json из открытой папки. Без подписи установка действует до перезапуска браузера. 3. На странице ролика нажмите значок расширения и разрешите разовую передачу.'}else{'1. Нажмите «Подготовить». 2. Откройте страницу расширений выбранного браузера. Включите режим разработчика → Загрузить распакованное расширение → выберите открытую папку. 3. На странице ролика нажмите значок расширения и разрешите разовую передачу. Приложение должно быть открыто.'}
+    if('VideoBridge.Setup' -as [type]){$extensionStatus.Text=[VideoBridge.Setup]::Status($browser)}else{$extensionStatus.Text='Настройка доступна из собранного Portable EXE.'}
+}
+$extensionBrowser.Add_SelectedIndexChanged({Update-ExtensionHelp})
+$extensionPrepare.Add_Click({try{
+    if(-not ('VideoBridge.Setup' -as [type])){throw 'Запустите собранный Portable EXE.'}
+    $path=[VideoBridge.Setup]::PrepareEmbedded((Get-ExtensionBrowser));Update-ExtensionHelp
+    Start-Process explorer.exe -ArgumentList (Quote-Arg $path)
+    [void][Windows.Forms.MessageBox]::Show($f,('Файлы расширения и модуль связи подготовлены. Теперь загрузите расширение вручную в выбранном браузере.'+"`r`n`r`n"+$extensionHelp.Text),'Настройка расширения','OK','Information')
+}catch{ErrorBox $_.Exception.Message}})
+$extensionFolder.Add_Click({try{
+    if(-not ('VideoBridge.Setup' -as [type])){throw 'Запустите Portable EXE.'}
+    $path=[VideoBridge.Setup]::Folder((Get-ExtensionBrowser));if(-not (Test-Path -LiteralPath $path)){throw 'Сначала нажмите «Подготовить».'}
+    Start-Process explorer.exe -ArgumentList (Quote-Arg $path)
+}catch{ErrorBox $_.Exception.Message}})
+$extensionPage.Add_Click({try{
+    [void][Windows.Forms.MessageBox]::Show($f,$extensionHelp.Text,'Установка в браузере','OK','Information')
+    if('VideoBridge.Setup' -as [type]){[VideoBridge.Setup]::OpenPage((Get-ExtensionBrowser))}
+}catch{ErrorBox $_.Exception.Message}})
+$extensionForget.Add_Click({$script:extensionSession=$null;$extensionStatus.Text='Полученный сеанс удалён из памяти.'})
+Update-ExtensionHelp
+$bridgeTimer=New-Object Windows.Forms.Timer;$bridgeTimer.Interval=500
+$bridgeTimer.Add_Tick({
+    if($script:extensionSession -and (([datetime]::UtcNow)-$script:extensionSession.ReceivedUtc).TotalMinutes -ge 5){$script:extensionSession=$null;$extensionStatus.Text='Срок сеанса истёк. Передайте страницу заново.'}
+    if($script:job -or -not ('VideoBridge.Inbox' -as [type])){return}
+    $session=[VideoBridge.Inbox]::Take();if(-not $session){return}
+    if((([datetime]::UtcNow)-$session.ReceivedUtc).TotalMinutes -ge 5){return}
+    $bridgeTimer.Stop()
+    try{
+        $text="Расширение передало название, ссылку и cookies текущего сайта:`r`n$($session.url)`r`n`r`nДа — принять сеанс в память на 5 минут и подставить ссылку. Перед запросом потребуется отдельное согласие. Нет — удалить переданные данные. Скачивание автоматически не начинается."
+        if([Windows.Forms.MessageBox]::Show($f,$text,'Принять сеанс из расширения?','YesNo','Question','Button2') -eq 'Yes'){
+            $useBrowser.Checked=$true;$authMethod.SelectedIndex=1;$url.Text=$session.url
+            Set-VideoTitle $session.title $session.url
+            $script:extensionSession=$session;$extensionStatus.Text='Сеанс принят на 5 минут, для одной операции.';$tabs.SelectedTab=$authTab
+        }
+    }finally{$bridgeTimer.Start()}
+})
+$f.Add_FormClosed({$bridgeTimer.Stop();$script:extensionSession=$null;$script:preparedExtensionSession=$null;if('VideoBridge.Inbox' -as [type]){[VideoBridge.Inbox]::Stop()}})
 if ($NoShow) { return }
-$timer.Start();$titleTimer.Start();[void]$f.ShowDialog();$titleTimer.Dispose();$timer.Dispose();$f.Dispose()
+if('VideoBridge.Inbox' -as [type]){[void][VideoBridge.Inbox]::Start();$bridgeTimer.Start()}
+$timer.Start();$titleTimer.Start();[void]$f.ShowDialog();$bridgeTimer.Dispose();$titleTimer.Dispose();$timer.Dispose();$f.Dispose()

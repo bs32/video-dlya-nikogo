@@ -31,6 +31,9 @@ internal static class Launcher {
         string directory = null;
         bool check = args.Length == 1 && args[0] == "--self-check";
         try {
+            if(VideoBridge.Protocol.NativeInvocation(args)) return VideoBridge.Protocol.RunNative(args);
+            if(args.Length==2 && args[0]=="--prepare-extension") { VideoBridge.Setup.PrepareEmbedded(args[1]); return 0; }
+            VideoBridge.Setup.EmbeddedArchive();
             var script = VerifiedResource("payload");
             if (script.Length < 1000 || script[0] != 0xef || script[1] != 0xbb || script[2] != 0xbf)
                 throw new InvalidDataException("Invalid PowerShell UTF-8 payload.");
@@ -80,6 +83,7 @@ internal static class Launcher {
             if (!check) MessageBox.Show(error.Message, "LogSeer", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         } finally {
+            VideoBridge.Inbox.Stop();
             if (directory != null) {
                 try { File.Delete(Path.Combine(directory, "menu.mp3")); File.Delete(Path.Combine(directory, "Application.ps1")); Directory.Delete(directory); }
                 catch (IOException) { } catch (UnauthorizedAccessException) { }

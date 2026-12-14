@@ -47,6 +47,12 @@ jobs:
       - name: Test consent and session privacy without browser access
         shell: powershell
         run: tools/Test-Authorization.ps1
+      - name: Test embedded extensions and native session bridge
+        shell: powershell
+        run: |
+          node tools/Test-Extension.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Extension tests failed' }
+          tools/Test-Bridge.ps1
       - name: Test metadata titles and filenames
         shell: powershell
         run: tools/Test-Titles.ps1 -TestFile "$env:RUNNER_TEMP\fixture.mp4"

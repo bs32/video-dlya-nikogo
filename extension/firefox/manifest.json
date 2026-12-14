@@ -1,0 +1,23 @@
+{
+  "name": "Видео для никого — связь с приложением",
+  "version": "0.2.0",
+  "description": "Передача сеанса текущего сайта в локальное приложение только по вашему согласию.",
+  "permissions": [
+    "activeTab",
+    "cookies",
+    "nativeMessaging"
+  ],
+  "manifest_version": 2,
+  "optional_permissions": [
+    "https://*/*"
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "video-dlya-nikogo@logseer.local",
+      "strict_min_version": "109.0"
+    }
+  },
+  "browser_action": {
+    "default_popup": "popup.html"
+  }
+}
