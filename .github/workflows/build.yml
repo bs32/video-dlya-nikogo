@@ -41,6 +41,9 @@ jobs:
           "$env:RUNNER_TEMP\media-tools" | Out-File $env:GITHUB_PATH -Append -Encoding utf8
           ffmpeg -hide_banner -nostdin -n -f lavfi -i 'testsrc2=size=320x180:rate=25' -f lavfi -i 'sine=frequency=440:sample_rate=44100' -t 3 -c:v libx264 -pix_fmt yuv420p -c:a aac "$env:RUNNER_TEMP\fixture.mp4"
           if ($LASTEXITCODE -ne 0) { throw 'Fixture creation failed' }
+      - name: Test runtime checks and actionable errors
+        shell: powershell
+        run: tools/Test-Diagnostics.ps1
       - name: Test three modes and preservation of existing files
         shell: powershell
         timeout-minutes: 5

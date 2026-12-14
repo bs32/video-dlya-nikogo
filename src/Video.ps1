@@ -26,6 +26,7 @@ public sealed class MediaJob : IDisposable {
 }
 '@
 # State is local to this run. The app does not collect credentials or send telemetry.
+$script:runtimeCache=@{}; $script:runtime=$null; $script:diagnostic=$null
 $script:job=$null; $script:queue=New-Object 'System.Collections.Generic.Queue[object]'; $script:cancelled=$false; $script:manifest=$null; $script:both=$false; $script:phase=''; $script:current=$null; $script:audioTemps=New-Object 'System.Collections.Generic.List[string]'
 $script:homeDir=if($env:VIDEO_PORTABLE_HOME){$env:VIDEO_PORTABLE_HOME}else{$PSScriptRoot}
 $script:settingsPath=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'VideoDlyaNikogo\settings.json'
@@ -33,7 +34,7 @@ $script:settings=@{}
 try{if(Test-Path -LiteralPath $script:settingsPath){$j=Get-Content -LiteralPath $script:settingsPath -Raw -Encoding UTF8|ConvertFrom-Json;foreach($p in $j.PSObject.Properties){$script:settings[$p.Name]=$p.Value}}}catch{}
 function Color($s){[Drawing.ColorTranslator]::FromHtml($s)}
 $bg=Color '#10151F';$panel=Color '#192331';$ink=Color '#E9EFF8';$muted=Color '#A6B6C9';$accent=Color '#51D6BA';$field=Color '#243245'
-$f=New-Object Windows.Forms.Form;$f.Text='Видео для никого  •  v0.1.0';$f.StartPosition='CenterScreen';$f.ClientSize=New-Object Drawing.Size(1120,790);$f.BackColor=$bg;$f.ForeColor=$ink;$f.Font=New-Object Drawing.Font('Segoe UI',10);$f.AutoScaleMode='Dpi';$f.AutoScroll=$true;$f.MaximizeBox=$false;$f.FormBorderStyle='Sizable';$f.AutoScrollMinSize=New-Object Drawing.Size(1120,790);$f.MinimumSize=New-Object Drawing.Size(700,500)
+$f=New-Object Windows.Forms.Form;$f.Text='Видео для никого  •  v0.1.1';$f.StartPosition='CenterScreen';$f.ClientSize=New-Object Drawing.Size(1120,790);$f.BackColor=$bg;$f.ForeColor=$ink;$f.Font=New-Object Drawing.Font('Segoe UI',10);$f.AutoScaleMode='Dpi';$f.AutoScroll=$true;$f.MaximizeBox=$false;$f.FormBorderStyle='Sizable';$f.AutoScrollMinSize=New-Object Drawing.Size(1120,790);$f.MinimumSize=New-Object Drawing.Size(700,500)
 function Place($parent,$control,$x,$y,$w,$h){$control.Location=New-Object Drawing.Point($x,$y);$control.Size=New-Object Drawing.Size($w,$h);$parent.Controls.Add($control);$control}
 function Label($parent,$text,$x,$y,$w,$h=24,$size=10,$color=$muted){$c=New-Object Windows.Forms.Label;$c.Text=$text;$c.ForeColor=$color;$c.Font=New-Object Drawing.Font('Segoe UI',$size);Place $parent $c $x $y $w $h}
 function Box($parent,$text,$x,$y,$w,$h=27){$c=New-Object Windows.Forms.TextBox;$c.Text=$text;$c.BackColor=$field;$c.ForeColor=$ink;$c.BorderStyle='FixedSingle';Place $parent $c $x $y $w $h}
@@ -100,7 +101,7 @@ $bar=New-Object Windows.Forms.ProgressBar;$bar.Minimum=0;$bar.Maximum=100;[void]
 $start=Button $f 'Скачать' 24 735 265 40 $true
 $cancel=Button $f 'Остановить' 299 735 156 40;$cancel.Enabled=$false
 $open=Button $f 'Открыть папку' 465 735 160 40
-$null=Label $f 'v0.1.0  •  Windows x64  •  Локальные инструменты' 650 746 446 24 9
+$null=Label $f 'v0.1.1  •  Windows x64  •  Локальные инструменты' 650 746 446 24 9
 function Say([string]$s){if($log.TextLength -gt 180000){$log.Select(0,60000);$log.SelectedText=''};$log.AppendText($s+[Environment]::NewLine);$log.SelectionStart=$log.TextLength;$log.ScrollToCaret()}
 function ErrorBox([string]$s){Say ('[ОШИБКА] '+$s);[void][Windows.Forms.MessageBox]::Show($f,$s,'Видео для никого','OK','Warning')}
 function Refresh-Path{$paths=@($env:Path,[Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User'),(Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'));$env:Path=(($paths -join ';') -split ';' | Where-Object { $_ } | Select-Object -Unique) -join ';'}
@@ -110,15 +111,107 @@ function Find-Tool([string]$n){
     $c=Get-Command ($n+'.exe') -CommandType Application -ErrorAction SilentlyContinue|Select-Object -First 1
     if($c){return $c.Source}
     # Existing WinGet packages may not yet be present in this process's PATH.
-    $package= switch($n){'yt-dlp'{'yt-dlp.yt-dlp_*'} 'ffmpeg'{'Gyan.FFmpeg_*'} 'ffprobe'{'Gyan.FFmpeg_*'} 'deno'{'DenoLand.Deno_*'} default{$null}}
+    if($n -eq 'deno'){
+        foreach($candidate in @((Join-Path $env:USERPROFILE '.deno\bin\deno.exe'),(Join-Path $env:ProgramFiles 'Deno\deno.exe'))){
+            if(Test-Path -LiteralPath $candidate -PathType Leaf){return $candidate}
+        }
+    }
+    $package= switch($n){'yt-dlp'{'yt-dlp.yt-dlp_*'} 'ffmpeg'{@('Gyan.FFmpeg_*','yt-dlp.FFmpeg_*')} 'ffprobe'{@('Gyan.FFmpeg_*','yt-dlp.FFmpeg_*')} 'deno'{'DenoLand.Deno_*'} 'node'{'OpenJS.NodeJS*'} default{$null}}
     if($package){
-        $packages=Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
-        $found=Get-ChildItem -Path (Join-Path $packages $package) -Filter ($n+'.exe') -File -Recurse -ErrorAction SilentlyContinue|Select-Object -First 1
-        if($found){return $found.FullName}
+        foreach($packages in @((Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'),(Join-Path $env:ProgramData 'Microsoft\WinGet\Packages'))){
+            foreach($pattern in @($package)){
+                $found=Get-ChildItem -Path (Join-Path $packages $pattern) -Filter ($n+'.exe') -File -Recurse -ErrorAction SilentlyContinue|Select-Object -First 1
+                if($found){return $found.FullName}
+            }
+        }
     }
     return $null
 }
-function Detect{Refresh-Path;$script:yt=Find-Tool 'yt-dlp';$script:ff=Find-Tool 'ffmpeg';$script:probe=Find-Tool 'ffprobe';$script:deno=Find-Tool 'deno';$dep.Text=('yt-dlp: {0}   FFmpeg: {1}   Deno: {2}' -f $(if($script:yt){'OK'}else{'нет'}),$(if($script:ff -and $script:probe){'OK'}else{'нет'}),$(if($script:deno){'OK'}else{'нет'}));$dep.ForeColor=if($script:yt -and $script:ff -and $script:probe){$accent}else{$muted}}
+function Get-RuntimeInfo([string]$Name,[string]$Path){
+    if(-not $Path){return $null}
+    $item=Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+    if(-not $item){return $null}
+    $key=$Name+'|'+$Path+'|'+$item.Length+'|'+$item.LastWriteTimeUtc.Ticks
+    if($script:runtimeCache.ContainsKey($key)){return $script:runtimeCache[$key]}
+    $info=[pscustomobject]@{Name=$Name;Path=$Path;Version=$null;Supported=$false}
+    $process=New-Object Diagnostics.Process
+    try{
+        $process.StartInfo=New-Object Diagnostics.ProcessStartInfo($Path,'--version')
+        $process.StartInfo.UseShellExecute=$false; $process.StartInfo.CreateNoWindow=$true
+        $process.StartInfo.RedirectStandardOutput=$true; $process.StartInfo.RedirectStandardError=$true
+        if($process.Start()){
+            if(-not $process.WaitForExit(5000)){$process.Kill()}else{
+                $output=$process.StandardOutput.ReadToEnd()
+                if($process.ExitCode -eq 0 -and $output -match '(?im)^(?:deno\s+|v)(\d+\.\d+\.\d+)'){
+                    $info.Version=[version]$Matches[1]
+                    $minimum=if($Name -eq 'deno'){[version]'2.3.0'}else{[version]'22.0.0'}
+                    $info.Supported=$info.Version -ge $minimum
+                }
+            }
+        }
+    }catch{}finally{$process.Dispose()}
+    $script:runtimeCache[$key]=$info
+    return $info
+}
+function Select-JsRuntime($Deno,$Node){
+    if($Deno -and $Deno.Supported){return $Deno}
+    if($Node -and $Node.Supported){return $Node}
+    return $null
+}
+function Detect{
+    Refresh-Path
+    $script:yt=Find-Tool 'yt-dlp';$script:ff=Find-Tool 'ffmpeg';$script:probe=Find-Tool 'ffprobe'
+    $script:deno=Find-Tool 'deno'; $script:node=Find-Tool 'node'
+    $script:denoInfo=Get-RuntimeInfo 'deno' $script:deno
+    $script:nodeInfo=if($script:denoInfo -and $script:denoInfo.Supported){$null}else{Get-RuntimeInfo 'node' $script:node}
+    $script:runtime=Select-JsRuntime $script:denoInfo $script:nodeInfo
+    $js=if($script:runtime){$script:runtime.Name+' '+$script:runtime.Version}else{'нет подходящего'}
+    $dep.Text=('yt-dlp: {0}   FFmpeg: {1}   JS: {2}' -f $(if($script:yt){'OK'}else{'нет'}),$(if($script:ff -and $script:probe){'OK'}else{'нет'}),$js)
+    $dep.ForeColor=if($script:yt -and $script:ff -and $script:probe -and $script:runtime){$accent}else{$muted}
+}
+function Is-YoutubeUrl([string]$Value){
+    [uri]$parsed=$null
+    if(-not [uri]::TryCreate($Value,[UriKind]::Absolute,[ref]$parsed)){return $false}
+    $site=$parsed.DnsSafeHost.TrimEnd('.').ToLowerInvariant()
+    return ($site -eq 'youtu.be' -or $site -eq 'youtube.com' -or $site.EndsWith('.youtube.com') -or $site -eq 'youtube-nocookie.com' -or $site.EndsWith('.youtube-nocookie.com'))
+}
+function Assert-RequestPrerequisites([string]$Value){
+    if((Is-YoutubeUrl $Value) -and -not $script:runtime){
+        throw 'Для ссылок этого сайта нужен Deno 2.3+ или Node.js 22+. Нажмите «Инструменты…», установите/обновите Deno и повторите запрос. Наличие движка не отменяет требования сайта о входе.'
+    }
+}
+function Get-RequestArgs{
+    $a=@('--ignore-config','--encoding','utf-8','--no-colors')
+    if($script:runtime){$a+=@('--js-runtimes',($script:runtime.Name+':'+$script:runtime.Path))}
+    return $a
+}
+function Get-FormatArgs { @(Get-RequestArgs)+@('--no-playlist','-F') }
+function Get-ToolDiagnostic([string]$Line){
+    if($Line -match '(?i)Sign in to confirm.*not a bot|LOGIN_REQUIRED|login required|confirm you.re not a bot'){
+        return [pscustomobject]@{Priority=100;Message='Сайт требует подтверждения входа; доступ к видео не получен.';Help='Проверьте доступность ссылки в обычном браузере. Программа не передаёт сеанс браузера и не снимает это ограничение. Для такого материала может понадобиться разрешённый способ получения файла, предоставленный сайтом.'}
+    }
+    if($Line -match '(?i)No supported JavaScript runtime|JavaScript runtime.*not supported|challenge solving failed'){
+        return [pscustomobject]@{Priority=60;Message='yt-dlp не смог использовать JavaScript-движок.';Help='Нажмите «Инструменты…» и обновите yt-dlp и Deno. Требуется Deno 2.3+ или Node.js 22+. Требование входа на сайт решается отдельно.'}
+    }
+    if($Line -match '(?i)ERROR:.*(?:DRM|digital rights management)'){
+        return [pscustomobject]@{Priority=90;Message='Источник защищён DRM; этот режим не поддерживается.';Help='Используйте разрешённую загрузку, предоставленную владельцем материала или сайтом.'}
+    }
+    if($Line -match '(?i)ERROR:.*(?:private video|video unavailable|members.only)'){
+        return [pscustomobject]@{Priority=80;Message='Материал недоступен или требует отдельного доступа.';Help='Проверьте доступность материала в браузере. Программа не предоставляет недостающие права доступа.'}
+    }
+    if($Line -match '(?i)ERROR:.*HTTP Error 403'){
+        return [pscustomobject]@{Priority=70;Message='Сайт отказал в доступе (HTTP 403).';Help='Обновите yt-dlp через «Инструменты…». Если отказ сохраняется, проверьте доступность материала на самом сайте.'}
+    }
+    return $null
+}
+function Observe-ToolLine([string]$Line){
+    $diagnostic=Get-ToolDiagnostic $Line
+    if($diagnostic -and (-not $script:diagnostic -or $diagnostic.Priority -gt $script:diagnostic.Priority)){$script:diagnostic=$diagnostic}
+}
+function Get-JobErrorMessage([int]$Code){
+    if($script:diagnostic){Say ('[ПОДСКАЗКА] '+$script:diagnostic.Help);return $script:diagnostic.Message}
+    return "Ошибка инструмента: код $Code. Подробности в журнале."
+}
 function Quote-Arg([string]$s){# Windows CommandLineToArgvW-compatible quoting; no shell invocation.
   '"'+([regex]::Replace([regex]::Replace($s,'(\\*)"','$1$1\"'),'(\\+)$','$1$1'))+'"'
 }
@@ -129,17 +222,31 @@ function Clean-Manifest{if($script:manifest -and (Test-Path -LiteralPath $script
 function Save-Settings{try{$dir=Split-Path -Parent $script:settingsPath;[void](New-Item -ItemType Directory -Force -Path $dir);@{folder=$folder.Text}|ConvertTo-Json|Set-Content -LiteralPath $script:settingsPath -Encoding UTF8}catch{Say '[Параметры] Не удалось сохранить папку.'}}
 function Clean-AudioTemps{foreach($p in $script:audioTemps){if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue}};$script:audioTemps.Clear()}
 function Finish-Job([bool]$ok,[string]$msg){$script:queue.Clear();Clean-AudioTemps;Clean-Manifest;$script:both=$false;$status.Text=$msg;$bar.Style='Continuous';$bar.Value=if($ok){100}else{0};Set-Busy $false;Say ('[ИТОГ] '+$msg);Detect}
-function Next-Task{if($script:queue.Count -eq 0){Finish-Job $true 'Операция завершена. Проверьте журнал и папку.';return};$t=$script:queue.Dequeue();$script:current=$t;$script:phase=$t.Label;$status.Text=$t.Label;$bar.Style='Marquee';$argLine=($t.Args|ForEach-Object{Quote-Arg $_}) -join ' ';Say ('> '+(Quote-Arg $t.Exe)+' '+$argLine);$script:job=New-Object MediaJob;try{$script:job.Start($t.Exe,$argLine)}catch{$script:job.Dispose();$script:job=$null;Finish-Job $false $_.Exception.Message}}
+function Next-Task{
+    if($script:queue.Count -eq 0){
+        if($script:phase -like 'WinGet:*'){
+            $script:runtimeCache.Clear(); Detect
+            if(-not ($script:yt -and $script:ff -and $script:probe -and $script:runtime)){
+                Finish-Job $false 'После WinGet не все инструменты найдены или поддерживаются. Проверьте журнал и пути к EXE.'
+            }else{Finish-Job $true 'Инструменты готовы. Можно повторить запрос.'}
+        }else{Finish-Job $true 'Операция завершена. Проверьте журнал и папку.'}
+        return
+    }
+    $t=$script:queue.Dequeue();$script:current=$t;$script:phase=$t.Label;$script:diagnostic=$null
+    $status.Text=$t.Label;$bar.Style='Marquee';$argLine=($t.Args|ForEach-Object{Quote-Arg $_}) -join ' '
+    Say ('> '+(Quote-Arg $t.Exe)+' '+$argLine);$script:job=New-Object MediaJob
+    try{$script:job.Start($t.Exe,$argLine)}catch{$script:job.Dispose();$script:job=$null;Finish-Job $false $_.Exception.Message}
+}
 function Start-Queue{$script:cancelled=$false;Set-Busy $true;$bar.Value=0;Next-Task}
 function Get-VideoArgs{ $h=@('','2160','1440','1080','720','480','360')[$res.SelectedIndex];$cap=if($h){'[height<='+$h+']'}else{''};$ctr=@('mp4','mp4','mkv','webm')[$container.SelectedIndex];switch($container.SelectedIndex){0{$sel="bv[ext=mp4][vcodec^=?avc1]$cap+ba[ext=m4a]/b[ext=mp4][vcodec^=?avc1]$cap"};1{$sel="bv[ext=mp4]$cap+ba[ext=m4a]/b[ext=mp4]$cap"};2{$sel="bv$cap+ba/b$cap"};3{$sel="bv[ext=webm]$cap+ba[ext=webm]/b[ext=webm]$cap"}};if($format.Text.Trim()){$sel=$format.Text.Trim()};@('-f',$sel,'--merge-output-format',$ctr,'--remux-video',$ctr) }
-function Get-CommonArgs{ $a=@('--ignore-config','--encoding','utf-8','--no-colors','--newline','--progress','--continue','--no-overwrites','--no-post-overwrites','--windows-filenames','--retries',[string]$retries.SelectedItem,'--fragment-retries',[string]$retries.SelectedItem,'--concurrent-fragments',[string]$frags.SelectedItem);if($script:ff){$a+=@('--ffmpeg-location',(Split-Path -Parent $script:ff))};if($script:deno){$a+=@('--js-runtimes',('deno:'+$script:deno))};if($playlist.Checked){$a+='--yes-playlist';if($range.Text.Trim()){$a+=@('--playlist-items',$range.Text.Trim())}}else{$a+='--no-playlist'};if($speed.SelectedIndex -gt 0){$a+=@('--limit-rate',[string]$speed.SelectedItem)};$a }
+function Get-CommonArgs{ $a=@(Get-RequestArgs)+@('--newline','--progress','--continue','--no-overwrites','--no-post-overwrites','--windows-filenames','--retries',[string]$retries.SelectedItem,'--fragment-retries',[string]$retries.SelectedItem,'--concurrent-fragments',[string]$frags.SelectedItem);if($script:ff){$a+=@('--ffmpeg-location',(Split-Path -Parent $script:ff))};if($playlist.Checked){$a+='--yes-playlist';if($range.Text.Trim()){$a+=@('--playlist-items',$range.Text.Trim())}}else{$a+='--no-playlist'};if($speed.SelectedIndex -gt 0){$a+=@('--limit-rate',[string]$speed.SelectedItem)};$a }
 function Audio-Quality{ @('0','320K','256K','192K','128K','96K')[$quality.SelectedIndex] }
 function Add-AudioTasks{ $paths=@(Get-Content -LiteralPath $script:manifest -Encoding UTF8|ForEach-Object{try{$_|ConvertFrom-Json}catch{Say '[Аудио] Не удалось прочитать одну запись файла.'}}|Select-Object -Unique);if($paths.Count -eq 0){throw 'Не получены пути готовых видеофайлов.'};$ext=([string]$audio.SelectedItem).ToLowerInvariant();$q=Audio-Quality;$index=0;foreach($p in $paths){$index++;if(-not (Test-Path -LiteralPath $p -PathType Leaf)){throw "Файл видео не найден: $p"};$out=[IO.Path]::ChangeExtension($p,$ext);if(Test-Path -LiteralPath $out){Say "[ПРОПУСК] Уже существует: $out";continue};$a=@('-hide_banner','-nostdin','-n','-i',$p,'-vn','-map','0:a:0');switch($ext){'mp3'{$a+=@('-c:a','libmp3lame');if($q -eq '0'){$a+=@('-q:a','0')}else{$a+=@('-b:a',$q)}};'m4a'{$a+=@('-c:a','aac','-b:a',$(if($q -eq '0'){'256k'}else{$q}))};'opus'{$a+=@('-c:a','libopus','-b:a',$(if($q -eq '0'){'160k'}else{$q}))};'flac'{$a+=@('-c:a','flac')};'wav'{$a+=@('-c:a','pcm_s16le')}};if(-not $metadata.Checked){$a+=@('-map_metadata','-1')};$tempOut=Join-Path ([IO.Path]::GetDirectoryName($out)) ('.video-audio-'+[guid]::NewGuid().ToString('N')+'.'+$ext);$script:audioTemps.Add($tempOut);$a+=@('-progress','pipe:1','-nostats',$tempOut);Add-Task $script:ff $a "Аудио $index/$($paths.Count): $([IO.Path]::GetFileName($out))" $tempOut $out}}
-function Drain{if(-not $script:job){return};for($i=0;$i -lt 400;$i++){$line=$script:job.Next();if($null -eq $line){break};Say $line;if($line -match '^\[download\]\s+([0-9]+(?:\.[0-9]+)?)%'){$bar.Style='Continuous';$bar.Value=[Math]::Min(100,[int][double]::Parse($Matches[1],[Globalization.CultureInfo]::InvariantCulture));$status.Text=$line.Trim()}elseif($line -match '^\[(Merger|VideoRemuxer|ExtractAudio|Metadata|EmbedSubtitle|ThumbnailsConvertor)\]'){$bar.Style='Marquee';$status.Text=$line}}}
-$timer=New-Object Windows.Forms.Timer;$timer.Interval=180;$timer.Add_Tick({if(-not $script:job){return};try{Drain;if($script:job.Exited){$code=$script:job.Complete();Drain;$script:job.Dispose();$script:job=$null;Say "[КОД ВЫХОДА] $code";if($script:cancelled){Finish-Job $false 'Остановлено пользователем. Частичные файлы сохранены.';return};if($code -ne 0){Finish-Job $false "Ошибка: код $code. Подробности в журнале.";return};if($script:current.TempPath){if(-not (Test-Path -LiteralPath $script:current.TempPath -PathType Leaf)){throw 'FFmpeg не создал выходной файл.'};[IO.File]::Move($script:current.TempPath,$script:current.FinalPath);Say ('[ГОТОВО] '+$script:current.FinalPath)};if($script:both -and $script:phase -eq 'Загрузка видео'){$script:both=$false;Add-AudioTasks};Next-Task}}catch{if($script:job){try{$script:job.Stop();$script:job.Dispose()}catch{};$script:job=$null};Finish-Job $false $_.Exception.Message}})
-$start.Add_Click({try{Detect;if(-not ($script:yt -and $script:ff -and $script:probe)){throw 'Нужны yt-dlp, FFmpeg и ffprobe. Нажмите Инструменты.'};$u=Valid-Url;if($playlist.Checked -and [Windows.Forms.MessageBox]::Show($f,'Скачать несколько роликов? Проверьте диапазон и свободное место.','Плейлист','YesNo','Question') -ne 'Yes'){return};if($playlist.Checked -and $name.Text.Trim()){throw 'Для плейлиста оставьте имя пустым, чтобы файлы не конфликтовали.'};if($range.Text.Trim() -and $range.Text -notmatch '^[0-9, :\-]+$'){throw 'Неверный диапазон плейлиста.'};if($format.Text.Trim() -and $format.Text -notmatch '^[A-Za-z0-9+_.,:/\-]+$'){throw 'Введите ID формата, например 137+140.'};$dest=[IO.Path]::GetFullPath($folder.Text.Trim());if(-not [IO.Path]::IsPathRooted($folder.Text.Trim())){throw 'Укажите абсолютный путь.'};[void](New-Item -ItemType Directory -Path $dest -Force);$folder.Text=$dest;$base=$name.Text.Trim();if($base -match '[<>:"/\\|?*%]' -or $base.EndsWith('.') -or $base -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)'){throw 'Недопустимое имя файла.'};$template=if($base){$base+'.%(ext)s'}else{'%(title).150B [%(id)s].%(ext)s'};$a=@(Get-CommonArgs)+@('-P',$dest,'-o',$template);if($metadata.Checked){$a+='--embed-metadata'};if($thumb.Checked){$a+='--write-thumbnail'};if($subs.Checked){if(-not $lang.Text.Trim()){throw 'Укажите языки субтитров.'};$a+=@('--write-subs','--sub-langs',$lang.Text.Trim(),'--convert-subs','srt');if($autosubs.Checked){$a+='--write-auto-subs'}};$script:queue.Clear();$script:both=$mode.SelectedIndex -eq 2;Clean-Manifest;if($mode.SelectedIndex -eq 1){$selector=if($format.Text.Trim()){$format.Text.Trim()}else{'bestaudio/best'};$a+=@('-f',$selector,'-x','--audio-format',([string]$audio.SelectedItem).ToLowerInvariant());if($audio.SelectedItem -notin @('FLAC','WAV')){$a+=@('--audio-quality',(Audio-Quality))};$label='Загрузка аудио'}else{$a+=@(Get-VideoArgs);$label='Загрузка видео';if($script:both){$script:manifest=Join-Path ([IO.Path]::GetTempPath()) ('video-'+[guid]::NewGuid().ToString('N')+'.jsonl');$a+=@('--no-simulate','--print-to-file','after_move:%(filepath)j',$script:manifest)}};Save-Settings;Add-Task $script:yt ($a+@('--',$u)) $label;Start-Queue}catch{Clean-Manifest;ErrorBox $_.Exception.Message}})
-$inspect.Add_Click({try{Detect;if(-not $script:yt){throw 'Не найден yt-dlp.'};$u=Valid-Url;$script:queue.Clear();$script:both=$false;$a=@('--ignore-config','--encoding','utf-8','--no-colors','--no-playlist','-F');if($script:deno){$a+=@('--js-runtimes',('deno:'+$script:deno))};Add-Task $script:yt ($a+@('--',$u)) 'Получение списка форматов';Start-Queue}catch{ErrorBox $_.Exception.Message}})
-$toolsBtn.Add_Click({try{Detect;Say ('yt-dlp: '+$script:yt);Say ('ffmpeg: '+$script:ff);Say ('ffprobe: '+$script:probe);Say ('deno: '+$script:deno);$missing=@();if(-not $script:yt){$missing+='yt-dlp.yt-dlp'};if(-not ($script:ff -and $script:probe)){$missing+='Gyan.FFmpeg'};if(-not $script:deno){$missing+='DenoLand.Deno'};$action=if($missing.Count){'install'}else{'upgrade'};$ids=if($missing.Count){$missing}else{@('yt-dlp.yt-dlp','Gyan.FFmpeg','DenoLand.Deno')};$prompt=if($missing.Count){'Установить отсутствующие инструменты через WinGet?'}else{'Проверить обновления инструментов через WinGet?'};if([Windows.Forms.MessageBox]::Show($f,($prompt+"`n"+($ids -join "`n")),'Инструменты','YesNo','Question') -ne 'Yes'){return};$wg=Find-Tool 'winget';if(-not $wg){throw 'WinGet не найден. Установите App Installer или положите exe инструментов рядом с приложением.'};$script:queue.Clear();$script:both=$false;foreach($id in $ids){Add-Task $wg @($action,'--id',$id,'-e','--source','winget','--accept-package-agreements','--accept-source-agreements','--disable-interactivity') "WinGet: $id"};Start-Queue}catch{ErrorBox $_.Exception.Message}})
+function Drain{if(-not $script:job){return};for($i=0;$i -lt 400;$i++){$line=$script:job.Next();if($null -eq $line){break};Say $line;Observe-ToolLine $line;if($line -match '^\[download\]\s+([0-9]+(?:\.[0-9]+)?)%'){$bar.Style='Continuous';$bar.Value=[Math]::Min(100,[int][double]::Parse($Matches[1],[Globalization.CultureInfo]::InvariantCulture));$status.Text=$line.Trim()}elseif($line -match '^\[(Merger|VideoRemuxer|ExtractAudio|Metadata|EmbedSubtitle|ThumbnailsConvertor)\]'){$bar.Style='Marquee';$status.Text=$line}}}
+$timer=New-Object Windows.Forms.Timer;$timer.Interval=180;$timer.Add_Tick({if(-not $script:job){return};try{Drain;if($script:job.Exited){$code=$script:job.Complete();Drain;$script:job.Dispose();$script:job=$null;Say "[КОД ВЫХОДА] $code";if($script:cancelled){Finish-Job $false 'Остановлено пользователем. Частичные файлы сохранены.';return};if($code -eq -1978335189 -and $script:phase -like 'WinGet:*'){Say '[Инструменты] Для этого пакета обновлений нет.';$code=0};if($code -ne 0){Finish-Job $false (Get-JobErrorMessage $code);return};if($script:current.TempPath){if(-not (Test-Path -LiteralPath $script:current.TempPath -PathType Leaf)){throw 'FFmpeg не создал выходной файл.'};[IO.File]::Move($script:current.TempPath,$script:current.FinalPath);Say ('[ГОТОВО] '+$script:current.FinalPath)};if($script:both -and $script:phase -eq 'Загрузка видео'){$script:both=$false;Add-AudioTasks};Next-Task}}catch{if($script:job){try{$script:job.Stop();$script:job.Dispose()}catch{};$script:job=$null};Finish-Job $false $_.Exception.Message}})
+$start.Add_Click({try{Detect;if(-not ($script:yt -and $script:ff -and $script:probe)){throw 'Нужны yt-dlp, FFmpeg и ffprobe. Нажмите Инструменты.'};$u=Valid-Url;Assert-RequestPrerequisites $u;if($playlist.Checked -and [Windows.Forms.MessageBox]::Show($f,'Скачать несколько роликов? Проверьте диапазон и свободное место.','Плейлист','YesNo','Question') -ne 'Yes'){return};if($playlist.Checked -and $name.Text.Trim()){throw 'Для плейлиста оставьте имя пустым, чтобы файлы не конфликтовали.'};if($range.Text.Trim() -and $range.Text -notmatch '^[0-9, :\-]+$'){throw 'Неверный диапазон плейлиста.'};if($format.Text.Trim() -and $format.Text -notmatch '^[A-Za-z0-9+_.,:/\-]+$'){throw 'Введите ID формата, например 137+140.'};$dest=[IO.Path]::GetFullPath($folder.Text.Trim());if(-not [IO.Path]::IsPathRooted($folder.Text.Trim())){throw 'Укажите абсолютный путь.'};[void](New-Item -ItemType Directory -Path $dest -Force);$folder.Text=$dest;$base=$name.Text.Trim();if($base -match '[<>:"/\\|?*%]' -or $base.EndsWith('.') -or $base -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)'){throw 'Недопустимое имя файла.'};$template=if($base){$base+'.%(ext)s'}else{'%(title).150B [%(id)s].%(ext)s'};$a=@(Get-CommonArgs)+@('-P',$dest,'-o',$template);if($metadata.Checked){$a+='--embed-metadata'};if($thumb.Checked){$a+='--write-thumbnail'};if($subs.Checked){if(-not $lang.Text.Trim()){throw 'Укажите языки субтитров.'};$a+=@('--write-subs','--sub-langs',$lang.Text.Trim(),'--convert-subs','srt');if($autosubs.Checked){$a+='--write-auto-subs'}};$script:queue.Clear();$script:both=$mode.SelectedIndex -eq 2;Clean-Manifest;if($mode.SelectedIndex -eq 1){$selector=if($format.Text.Trim()){$format.Text.Trim()}else{'bestaudio/best'};$a+=@('-f',$selector,'-x','--audio-format',([string]$audio.SelectedItem).ToLowerInvariant());if($audio.SelectedItem -notin @('FLAC','WAV')){$a+=@('--audio-quality',(Audio-Quality))};$label='Загрузка аудио'}else{$a+=@(Get-VideoArgs);$label='Загрузка видео';if($script:both){$script:manifest=Join-Path ([IO.Path]::GetTempPath()) ('video-'+[guid]::NewGuid().ToString('N')+'.jsonl');$a+=@('--no-simulate','--print-to-file','after_move:%(filepath)j',$script:manifest)}};Save-Settings;Add-Task $script:yt ($a+@('--',$u)) $label;Start-Queue}catch{Clean-Manifest;ErrorBox $_.Exception.Message}})
+$inspect.Add_Click({try{Detect;if(-not $script:yt){throw 'Не найден yt-dlp.'};$u=Valid-Url;Assert-RequestPrerequisites $u;$script:queue.Clear();$script:both=$false;$a=@(Get-FormatArgs);Add-Task $script:yt ($a+@('--',$u)) 'Получение списка форматов';Start-Queue}catch{ErrorBox $_.Exception.Message}})
+$toolsBtn.Add_Click({try{Detect;Say ('yt-dlp: '+$script:yt);Say ('ffmpeg: '+$script:ff);Say ('ffprobe: '+$script:probe);Say ('deno: '+$script:deno);Say ('node: '+$script:node);if($script:runtime){Say ('JS: '+$script:runtime.Name+' '+$script:runtime.Version)};$missing=@();if(-not $script:yt){$missing+='yt-dlp.yt-dlp'};if(-not ($script:ff -and $script:probe)){$missing+='Gyan.FFmpeg'};if(-not $script:runtime){$missing+='DenoLand.Deno'};$action=if($missing.Count){'install'}else{'upgrade'};$ids=if($missing.Count){$missing}else{@('yt-dlp.yt-dlp','Gyan.FFmpeg')+@(if($script:deno){'DenoLand.Deno'})};$prompt=if($missing.Count){'Установить отсутствующие инструменты через WinGet?'}else{'Проверить обновления инструментов через WinGet?'};if([Windows.Forms.MessageBox]::Show($f,($prompt+"`n"+($ids -join "`n")),'Инструменты','YesNo','Question') -ne 'Yes'){return};$wg=Find-Tool 'winget';if(-not $wg){throw 'WinGet не найден. Установите App Installer или положите exe инструментов рядом с приложением.'};$script:queue.Clear();$script:both=$false;foreach($id in $ids){Add-Task $wg @($action,'--id',$id,'-e','--source','winget','--accept-package-agreements','--accept-source-agreements','--disable-interactivity') "WinGet: $id"};Start-Queue}catch{ErrorBox $_.Exception.Message}})
 $paste.Add_Click({try{if([Windows.Forms.Clipboard]::ContainsText()){$url.Text=[Windows.Forms.Clipboard]::GetText().Trim()}}catch{ErrorBox $_.Exception.Message}})
 $browse.Add_Click({$d=New-Object Windows.Forms.FolderBrowserDialog;try{if(Test-Path -LiteralPath $folder.Text){$d.SelectedPath=$folder.Text};if($d.ShowDialog($f) -eq 'OK'){$folder.Text=$d.SelectedPath}}finally{$d.Dispose()}})
 $open.Add_Click({try{if(-not (Test-Path -LiteralPath $folder.Text -PathType Container)){throw 'Папка пока не создана.'};Start-Process explorer.exe -ArgumentList (Quote-Arg ([IO.Path]::GetFullPath($folder.Text)))}catch{ErrorBox $_.Exception.Message}})
