@@ -28,6 +28,8 @@ try{
     function Get-CommonArgs($Authorization=$null,[string]$Value='') { & $script:commonBeforeTitleTest $Authorization $Value; '--enable-file-urls' }
     function Valid-Url {$script:fixtureUri}
     $folder.Text=Join-Path $scratch 'output'
+    # Browser tab titles can contain a site suffix. Automatic downloads must use source metadata.
+    $script:settingAutoName=$true;try{$name.Text='Предварительное название вкладки'}finally{$script:settingAutoName=$false}
     $start.PerformClick();Wait-TitleJob
     Assert (Test-Path -LiteralPath (Join-Path $folder.Text ($title+'.mp4'))) 'Filename differs from displayed title or literal percent was mishandled.'
     $name.Text='Моё имя'
