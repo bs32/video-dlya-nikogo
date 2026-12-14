@@ -11,8 +11,18 @@ using System.Text;
 public sealed class MediaJob : IDisposable {
  public readonly ConcurrentQueue<string> Lines = new ConcurrentQueue<string>();
  public Process P;
- public void Start(string exe, string args) {
+ public string PrivateTemp { get; private set; }
+ public bool CleanupFailed { get; private set; }
+ private string tempParent;
+ public void Start(string exe, string args) { Start(exe,args,false); }
+ public void Start(string exe, string args, bool browserSession) {
   var i = new ProcessStartInfo(exe,args) { UseShellExecute=false, CreateNoWindow=true, RedirectStandardOutput=true, RedirectStandardError=true, StandardOutputEncoding=Encoding.UTF8, StandardErrorEncoding=Encoding.UTF8 };
+  if(browserSession) {
+   tempParent=System.IO.Path.GetFullPath(System.IO.Path.GetTempPath());
+   PrivateTemp=System.IO.Path.Combine(tempParent,"VideoDlyaNikogo-session-"+Guid.NewGuid().ToString("N"));
+   System.IO.Directory.CreateDirectory(PrivateTemp);
+   i.EnvironmentVariables["TEMP"]=PrivateTemp; i.EnvironmentVariables["TMP"]=PrivateTemp;
+  }
   P = new Process(); P.StartInfo=i;
   P.OutputDataReceived += (s,e)=>{if(e.Data!=null)Lines.Enqueue(e.Data);};
   P.ErrorDataReceived += (s,e)=>{if(e.Data!=null)Lines.Enqueue(e.Data);};
@@ -21,12 +31,27 @@ public sealed class MediaJob : IDisposable {
  public string Next(){string s;return Lines.TryDequeue(out s)?s:null;}
  public bool Exited { get {return P.HasExited;} }
  public int Complete(){P.WaitForExit();return P.ExitCode;}
- public void Stop(){if(P==null||P.HasExited)return; using(var k=Process.Start(new ProcessStartInfo(System.IO.Path.Combine(Environment.SystemDirectory,"taskkill.exe"),"/PID "+P.Id+" /T /F"){UseShellExecute=false,CreateNoWindow=true})){k.WaitForExit(3000);} if(!P.HasExited)P.Kill();}
- public void Dispose(){if(P!=null)P.Dispose();}
+ public void Stop(){if(P==null||P.HasExited)return; using(var k=Process.Start(new ProcessStartInfo(System.IO.Path.Combine(Environment.SystemDirectory,"taskkill.exe"),"/PID "+P.Id+" /T /F"){UseShellExecute=false,CreateNoWindow=true})){k.WaitForExit(3000);} if(!P.HasExited)P.Kill();P.WaitForExit(3000);}
+ public void Dispose(){
+  bool stopped=P==null;
+  if(P!=null){try{stopped=P.HasExited;}catch(InvalidOperationException){stopped=true;}P.Dispose();}
+  if(PrivateTemp==null)return;
+  if(!stopped){CleanupFailed=true;return;}
+  // Only remove this job's generated child of its original TEMP directory.
+  string full=System.IO.Path.GetFullPath(PrivateTemp);
+  if(!String.Equals(System.IO.Path.GetDirectoryName(full).TrimEnd('\\'),tempParent.TrimEnd('\\'),StringComparison.OrdinalIgnoreCase) || !System.IO.Path.GetFileName(full).StartsWith("VideoDlyaNikogo-session-",StringComparison.Ordinal)){CleanupFailed=true;return;}
+  for(int attempt=0;attempt<3;attempt++){
+   try{if(System.IO.Directory.Exists(full))System.IO.Directory.Delete(full,true);return;}
+   catch(System.IO.IOException){}catch(UnauthorizedAccessException){}
+   System.Threading.Thread.Sleep(100);
+  }
+  CleanupFailed=true;
+ }
 }
 '@
-# State is local to this run. The app does not collect credentials or send telemetry.
+# Browser session use is opt-in per operation; no credentials are stored in settings.
 $script:runtimeCache=@{}; $script:runtime=$null; $script:diagnostic=$null
+$script:browserGrant=$null; $script:privateLogValues=New-Object 'System.Collections.Generic.List[string]'
 $script:job=$null; $script:queue=New-Object 'System.Collections.Generic.Queue[object]'; $script:cancelled=$false; $script:manifest=$null; $script:both=$false; $script:phase=''; $script:current=$null; $script:audioTemps=New-Object 'System.Collections.Generic.List[string]'
 $script:homeDir=if($env:VIDEO_PORTABLE_HOME){$env:VIDEO_PORTABLE_HOME}else{$PSScriptRoot}
 $script:settingsPath=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'VideoDlyaNikogo\settings.json'
@@ -34,7 +59,7 @@ $script:settings=@{}
 try{if(Test-Path -LiteralPath $script:settingsPath){$j=Get-Content -LiteralPath $script:settingsPath -Raw -Encoding UTF8|ConvertFrom-Json;foreach($p in $j.PSObject.Properties){$script:settings[$p.Name]=$p.Value}}}catch{}
 function Color($s){[Drawing.ColorTranslator]::FromHtml($s)}
 $bg=Color '#10151F';$panel=Color '#192331';$ink=Color '#E9EFF8';$muted=Color '#A6B6C9';$accent=Color '#51D6BA';$field=Color '#243245'
-$f=New-Object Windows.Forms.Form;$f.Text='Видео для никого  •  v0.1.1';$f.StartPosition='CenterScreen';$f.ClientSize=New-Object Drawing.Size(1120,790);$f.BackColor=$bg;$f.ForeColor=$ink;$f.Font=New-Object Drawing.Font('Segoe UI',10);$f.AutoScaleMode='Dpi';$f.AutoScroll=$true;$f.MaximizeBox=$false;$f.FormBorderStyle='Sizable';$f.AutoScrollMinSize=New-Object Drawing.Size(1120,790);$f.MinimumSize=New-Object Drawing.Size(700,500)
+$f=New-Object Windows.Forms.Form;$f.Text='Видео для никого  •  v0.1.2';$f.StartPosition='CenterScreen';$f.ClientSize=New-Object Drawing.Size(1120,790);$f.BackColor=$bg;$f.ForeColor=$ink;$f.Font=New-Object Drawing.Font('Segoe UI',10);$f.AutoScaleMode='Dpi';$f.AutoScroll=$true;$f.MaximizeBox=$false;$f.FormBorderStyle='Sizable';$f.AutoScrollMinSize=New-Object Drawing.Size(1120,790);$f.MinimumSize=New-Object Drawing.Size(700,500)
 function Place($parent,$control,$x,$y,$w,$h){$control.Location=New-Object Drawing.Point($x,$y);$control.Size=New-Object Drawing.Size($w,$h);$parent.Controls.Add($control);$control}
 function Label($parent,$text,$x,$y,$w,$h=24,$size=10,$color=$muted){$c=New-Object Windows.Forms.Label;$c.Text=$text;$c.ForeColor=$color;$c.Font=New-Object Drawing.Font('Segoe UI',$size);Place $parent $c $x $y $w $h}
 function Box($parent,$text,$x,$y,$w,$h=27){$c=New-Object Windows.Forms.TextBox;$c.Text=$text;$c.BackColor=$field;$c.ForeColor=$ink;$c.BorderStyle='FixedSingle';Place $parent $c $x $y $w $h}
@@ -57,6 +82,16 @@ $tabs=New-Object Windows.Forms.TabControl;$tabs.Location=New-Object Drawing.Poin
 $basic=New-Object Windows.Forms.TabPage;$basic.Text='Основные';$basic.BackColor=$panel;$basic.ForeColor=$ink
 $advanced=New-Object Windows.Forms.TabPage;$advanced.Text='Дополнительно';$advanced.BackColor=$panel;$advanced.ForeColor=$ink
 $tabs.TabPages.Add($basic);$tabs.TabPages.Add($advanced)
+$authTab=New-Object Windows.Forms.TabPage;$authTab.Text='Авторизация';$authTab.BackColor=$panel;$authTab.ForeColor=$ink;$tabs.TabPages.Add($authTab)
+$useBrowser=Check $authTab 'Использовать вход YouTube из браузера' 12 10 470
+$null=Label $authTab 'Браузер, в котором вы уже вошли в YouTube' 12 44 468
+$authBrowser=Combo $authTab @('Выберите браузер','Chrome','Edge','Firefox','Opera','Brave','Vivaldi','Chromium') 0 12 70 468
+$null=Label $authTab 'Профиль: имя или полный путь (необязательно)' 12 110 468
+$authProfile=Box $authTab '' 12 136 355
+$authBrowse=Button $authTab 'Папка…' 377 133 103
+$null=Label $authTab 'Пусто — yt-dlp выберет профиль браузера автоматически. Для Opera GX укажите полный путь к его профилю.' 12 176 468 48 9
+$null=Label $authTab 'Перед «Форматы» и «Скачать» будет отдельный запрос согласия. Можно использовать отдельный профиль браузера только для нужного аккаунта.' 12 233 468 60 10
+$null=Label $authTab 'Экспорт cookie-файла не выполняется. yt-dlp может временно копировать базу cookies; папка операции очищается после завершения/отмены. При аварии файлы могут остаться в TEMP.' 12 300 468 90 9
 $null=Label $basic 'Что сохранить' 12 10 470
 $mode=Combo $basic @('Видео со звуком','Только аудио','Видео + отдельное аудио') 0 12 34 468
 $null=Label $basic 'Разрешение (максимум)' 12 72 225
@@ -101,8 +136,13 @@ $bar=New-Object Windows.Forms.ProgressBar;$bar.Minimum=0;$bar.Maximum=100;[void]
 $start=Button $f 'Скачать' 24 735 265 40 $true
 $cancel=Button $f 'Остановить' 299 735 156 40;$cancel.Enabled=$false
 $open=Button $f 'Открыть папку' 465 735 160 40
-$null=Label $f 'v0.1.1  •  Windows x64  •  Локальные инструменты' 650 746 446 24 9
-function Say([string]$s){if($log.TextLength -gt 180000){$log.Select(0,60000);$log.SelectedText=''};$log.AppendText($s+[Environment]::NewLine);$log.SelectionStart=$log.TextLength;$log.ScrollToCaret()}
+$null=Label $f 'v0.1.2  •  Windows x64  •  Локальные инструменты' 650 746 446 24 9
+function Protect-LogText([string]$Text){
+    $safe=[regex]::Replace($Text,'(?im)\b(Cookie|Set-Cookie|Authorization|Proxy-Authorization)\s*:[^\r\n]*','$1: [скрыто]')
+    foreach($value in $script:privateLogValues){if($value){$safe=$safe.Replace($value,'[профиль скрыт]')}}
+    return $safe
+}
+function Say([string]$s){$s=Protect-LogText $s;if($log.TextLength -gt 180000){$log.Select(0,60000);$log.SelectedText=''};$log.AppendText($s+[Environment]::NewLine);$log.SelectionStart=$log.TextLength;$log.ScrollToCaret()}
 function ErrorBox([string]$s){Say ('[ОШИБКА] '+$s);[void][Windows.Forms.MessageBox]::Show($f,$s,'Видео для никого','OK','Warning')}
 function Refresh-Path{$paths=@($env:Path,[Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User'),(Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'));$env:Path=(($paths -join ';') -split ';' | Where-Object { $_ } | Select-Object -Unique) -join ';'}
 function Find-Tool([string]$n){
@@ -180,15 +220,86 @@ function Assert-RequestPrerequisites([string]$Value){
         throw 'Для ссылок этого сайта нужен Deno 2.3+ или Node.js 22+. Нажмите «Инструменты…», установите/обновите Deno и повторите запрос. Наличие движка не отменяет требования сайта о входе.'
     }
 }
-function Get-RequestArgs{
-    $a=@('--ignore-config','--encoding','utf-8','--no-colors')
+function Get-BrowserChoice {
+    $names=@('','chrome','edge','firefox','opera','brave','vivaldi','chromium')
+    $browser=$names[$authBrowser.SelectedIndex]
+    if(-not $browser){throw 'На вкладке «Авторизация» выберите браузер, в котором вы вошли в YouTube.'}
+    $profile=$authProfile.Text.Trim()
+    if($profile.Length -gt 1024 -or $profile -match '[\x00-\x1f]' -or $profile.Contains('::')){throw 'Укажите имя или путь к одному профилю без управляющих символов и разделителя ::.'}
+    $selector=$browser
+    if($profile){$selector+=':'+$profile}
+    return [pscustomobject]@{Browser=$browser;Profile=$profile;Selector=$selector}
+}
+function Get-BrowserConsentText($Choice,[uri]$Target,[string]$Operation){
+    $action=if($Operation -eq 'formats'){'получение списка форматов'}else{'скачивание выбранного ролика/плейлиста'}
+    $profile=if($Choice.Profile){$Choice.Profile}else{'автоматический выбор yt-dlp (возможно, последний использованный профиль)'}
+    if($Choice.Browser -eq 'firefox'){$profile+='; cookies всех контейнеров этого профиля'}
+    return "Разрешить $action с вашим входом в браузере?`r`n`r`nБраузер: $($Choice.Browser)`r`nПрофиль: $profile`r`nСайт запроса: $($Target.DnsSafeHost)`r`nСсылка: $($Target.AbsoluteUri)`r`n`r`nyt-dlp прочитает cookies выбранного профиля. База может содержать cookies других сайтов; при запросах подходящие cookies передаются серверам источника и его медиасервисов. Лучше использовать отдельный профиль только для нужного аккаунта.`r`n`r`nCookie-файл не экспортируется. yt-dlp может временно скопировать базу в папку операции; она удаляется после завершения/отмены. Аварийный выход может оставить файлы в TEMP. Значения cookies не показываются в журнале. Согласие и выбор профиля не сохраняются после закрытия приложения.`r`n`r`nДа — разрешить только эту операцию. Нет — отменить операцию без чтения cookies. Для следующего запроса потребуется новое согласие. Авторизация не гарантирует доступ к материалу."
+}
+function Confirm-BrowserSession($Choice,[uri]$Target,[string]$Operation){
+    $message=Get-BrowserConsentText $Choice $Target $Operation
+    return ([Windows.Forms.MessageBox]::Show($f,$message,'Разрешить доступ к сеансу браузера?','YesNo','Warning','Button2') -eq 'Yes')
+}
+function Request-BrowserAuthorization([string]$Value,[string]$Operation){
+    $script:browserGrant=$null
+    if(-not $useBrowser.Checked){return $null}
+    if($Operation -notin @('formats','download')){throw 'Неизвестная операция авторизации.'}
+    [uri]$target=$Value
+    if($target.Scheme -ne 'https' -or -not (Is-YoutubeUrl $Value)){throw 'В этой версии вход из браузера поддерживается только для HTTPS-ссылок YouTube. Для других ссылок выключите его на вкладке «Авторизация».'}
+    $choice=Get-BrowserChoice
+    if(-not (Confirm-BrowserSession $choice $target $Operation)){
+        throw (New-Object OperationCanceledException('Авторизация отменена. Запрос не запускался.'))
+    }
+    $script:browserGrant=[pscustomobject]@{Id=[guid]::NewGuid().ToString('N');Target=$target.AbsoluteUri;Operation=$Operation;Choice=$choice}
+    return $script:browserGrant
+}
+function Get-BrowserAuthorizationArgs($Authorization,[string]$Value,[string]$Operation){
+    if($null -eq $Authorization){$script:browserGrant=$null;return @('--no-cookies-from-browser')}
+    $granted=$script:browserGrant; $script:browserGrant=$null
+    if($null -eq $granted -or -not [object]::ReferenceEquals($Authorization,$granted) -or -not [string]::Equals($granted.Target,$Value,[StringComparison]::Ordinal) -or $granted.Operation -ne $Operation){throw 'Согласие на авторизацию отсутствует, уже использовано или относится к другой операции. Повторите запрос.'}
+    if($granted.Choice.Profile){$script:privateLogValues.Add($granted.Choice.Selector);$script:privateLogValues.Add($granted.Choice.Profile)}
+    return @('--cookies-from-browser',$granted.Choice.Selector)
+}
+function Handle-RequestError($Exception){
+    $script:browserGrant=$null
+    if($Exception -is [OperationCanceledException]){$status.Text=$Exception.Message;Say $Exception.Message;return}
+    ErrorBox $Exception.Message
+}
+function Get-TaskLogArguments([string[]]$Arguments){
+    $safe=New-Object 'System.Collections.Generic.List[string]'
+    for($i=0;$i -lt $Arguments.Count;$i++){
+        $safe.Add((Quote-Arg $Arguments[$i]))
+        if($Arguments[$i] -eq '--cookies-from-browser' -and $i+1 -lt $Arguments.Count){$i++;$safe.Add((Quote-Arg '[выбранный профиль]'))}
+    }
+    return ($safe -join ' ')
+}
+function Dispose-MediaJob {
+    if(-not $script:job){return}
+    $completed=$script:job; $script:job=$null; $completed.Dispose()
+    if($completed.CleanupFailed){
+        $script:sessionCleanupFailed=$true
+        Say ('[СЕАНС] Не удалось удалить временную папку операции: '+$completed.PrivateTemp+'. Удалите её вручную после завершения приложения.')
+    }
+}
+function Get-RequestArgs($Authorization=$null,[string]$Value='',[string]$Operation=''){
+    $a=@('--ignore-config','--encoding','utf-8','--no-colors','--no-cache-dir','--no-cookies')
+    $a+=@(Get-BrowserAuthorizationArgs $Authorization $Value $Operation)
     if($script:runtime){$a+=@('--js-runtimes',($script:runtime.Name+':'+$script:runtime.Path))}
     return $a
 }
-function Get-FormatArgs { @(Get-RequestArgs)+@('--no-playlist','-F') }
+function Get-FormatArgs($Authorization=$null,[string]$Value='') { @(Get-RequestArgs $Authorization $Value 'formats')+@('--no-playlist','-F') }
 function Get-ToolDiagnostic([string]$Line){
+    if($Line -match '(?i)failed to decrypt with DPAPI|app.bound.*(?:encrypt|cookie)|(?:failed|unable) to decrypt.*cookie'){
+        return [pscustomobject]@{Priority=120;Message='Не удалось расшифровать cookies выбранного браузера.';Help='Защита Windows/браузера может не позволять yt-dlp прочитать этот профиль. Приложение не отключает защиту и не получает повышенные права. Можно выбрать другой поддерживаемый браузер/профиль, в котором вы сами вошли в аккаунт.'}
+    }
+    if($Line -match '(?i)could not copy.*cookie database|cookie.*database.*(?:locked|in use)'){
+        return [pscustomobject]@{Priority=120;Message='База cookies браузера занята или недоступна.';Help='Закройте выбранный браузер самостоятельно и повторите запрос с новым согласием. Программа не закрывает браузер и не меняет его настройки.'}
+    }
+    if($Line -match '(?i)could not find.*cookies database|could not find.*browser.*profile|no browser profiles found'){
+        return [pscustomobject]@{Priority=120;Message='Cookies выбранного браузера/профиля не найдены.';Help='Проверьте выбор на вкладке «Авторизация». Укажите профиль, в котором вы уже вошли в YouTube; для Opera GX может понадобиться полный путь к профилю.'}
+    }
     if($Line -match '(?i)Sign in to confirm.*not a bot|LOGIN_REQUIRED|login required|confirm you.re not a bot'){
-        return [pscustomobject]@{Priority=100;Message='Сайт требует подтверждения входа; доступ к видео не получен.';Help='Проверьте доступность ссылки в обычном браузере. Программа не передаёт сеанс браузера и не снимает это ограничение. Для такого материала может понадобиться разрешённый способ получения файла, предоставленный сайтом.'}
+        return [pscustomobject]@{Priority=100;Message='Сайт требует подтверждения входа; доступ к видео не получен.';Help='Проверьте ссылку в браузере. На вкладке «Авторизация» можно разрешить использование уже выполненного входа для одной операции. Если авторизация уже использовалась и отказ остался, этот сеанс не дал доступа; повторные попытки не гарантируют результат.'}
     }
     if($Line -match '(?i)No supported JavaScript runtime|JavaScript runtime.*not supported|challenge solving failed'){
         return [pscustomobject]@{Priority=60;Message='yt-dlp не смог использовать JavaScript-движок.';Help='Нажмите «Инструменты…» и обновите yt-dlp и Deno. Требуется Deno 2.3+ или Node.js 22+. Требование входа на сайт решается отдельно.'}
@@ -221,7 +332,7 @@ function Add-Task([string]$exe,[string[]]$argv,[string]$label,[string]$tempPath=
 function Clean-Manifest{if($script:manifest -and (Test-Path -LiteralPath $script:manifest)){Remove-Item -LiteralPath $script:manifest -Force -ErrorAction SilentlyContinue};$script:manifest=$null}
 function Save-Settings{try{$dir=Split-Path -Parent $script:settingsPath;[void](New-Item -ItemType Directory -Force -Path $dir);@{folder=$folder.Text}|ConvertTo-Json|Set-Content -LiteralPath $script:settingsPath -Encoding UTF8}catch{Say '[Параметры] Не удалось сохранить папку.'}}
 function Clean-AudioTemps{foreach($p in $script:audioTemps){if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue}};$script:audioTemps.Clear()}
-function Finish-Job([bool]$ok,[string]$msg){$script:queue.Clear();Clean-AudioTemps;Clean-Manifest;$script:both=$false;$status.Text=$msg;$bar.Style='Continuous';$bar.Value=if($ok){100}else{0};Set-Busy $false;Say ('[ИТОГ] '+$msg);Detect}
+function Finish-Job([bool]$ok,[string]$msg){$script:browserGrant=$null;if($ok -and $script:sessionCleanupFailed){$msg='Операция завершена; временная папка сеанса не удалена. См. журнал.'};$script:queue.Clear();Clean-AudioTemps;Clean-Manifest;$script:both=$false;$status.Text=$msg;$bar.Style='Continuous';$bar.Value=if($ok){100}else{0};Set-Busy $false;Say ('[ИТОГ] '+$msg);Detect}
 function Next-Task{
     if($script:queue.Count -eq 0){
         if($script:phase -like 'WinGet:*'){
@@ -233,19 +344,19 @@ function Next-Task{
         return
     }
     $t=$script:queue.Dequeue();$script:current=$t;$script:phase=$t.Label;$script:diagnostic=$null
-    $status.Text=$t.Label;$bar.Style='Marquee';$argLine=($t.Args|ForEach-Object{Quote-Arg $_}) -join ' '
+    $status.Text=$t.Label;$bar.Style='Marquee';$argLine=Get-TaskLogArguments $t.Args
     Say ('> '+(Quote-Arg $t.Exe)+' '+$argLine);$script:job=New-Object MediaJob
-    try{$script:job.Start($t.Exe,$argLine)}catch{$script:job.Dispose();$script:job=$null;Finish-Job $false $_.Exception.Message}
+    try{$script:job.Start($t.Exe,(($t.Args|ForEach-Object{Quote-Arg $_}) -join ' '),($t.Args -contains '--cookies-from-browser'))}catch{Dispose-MediaJob;$script:job=$null;Finish-Job $false $_.Exception.Message}
 }
-function Start-Queue{$script:cancelled=$false;Set-Busy $true;$bar.Value=0;Next-Task}
+function Start-Queue{$script:browserGrant=$null;$script:sessionCleanupFailed=$false;$script:cancelled=$false;Set-Busy $true;$bar.Value=0;Next-Task}
 function Get-VideoArgs{ $h=@('','2160','1440','1080','720','480','360')[$res.SelectedIndex];$cap=if($h){'[height<='+$h+']'}else{''};$ctr=@('mp4','mp4','mkv','webm')[$container.SelectedIndex];switch($container.SelectedIndex){0{$sel="bv[ext=mp4][vcodec^=?avc1]$cap+ba[ext=m4a]/b[ext=mp4][vcodec^=?avc1]$cap"};1{$sel="bv[ext=mp4]$cap+ba[ext=m4a]/b[ext=mp4]$cap"};2{$sel="bv$cap+ba/b$cap"};3{$sel="bv[ext=webm]$cap+ba[ext=webm]/b[ext=webm]$cap"}};if($format.Text.Trim()){$sel=$format.Text.Trim()};@('-f',$sel,'--merge-output-format',$ctr,'--remux-video',$ctr) }
-function Get-CommonArgs{ $a=@(Get-RequestArgs)+@('--newline','--progress','--continue','--no-overwrites','--no-post-overwrites','--windows-filenames','--retries',[string]$retries.SelectedItem,'--fragment-retries',[string]$retries.SelectedItem,'--concurrent-fragments',[string]$frags.SelectedItem);if($script:ff){$a+=@('--ffmpeg-location',(Split-Path -Parent $script:ff))};if($playlist.Checked){$a+='--yes-playlist';if($range.Text.Trim()){$a+=@('--playlist-items',$range.Text.Trim())}}else{$a+='--no-playlist'};if($speed.SelectedIndex -gt 0){$a+=@('--limit-rate',[string]$speed.SelectedItem)};$a }
+function Get-CommonArgs($Authorization=$null,[string]$Value=''){ $a=@(Get-RequestArgs $Authorization $Value 'download')+@('--newline','--progress','--continue','--no-overwrites','--no-post-overwrites','--windows-filenames','--retries',[string]$retries.SelectedItem,'--fragment-retries',[string]$retries.SelectedItem,'--concurrent-fragments',[string]$frags.SelectedItem);if($script:ff){$a+=@('--ffmpeg-location',(Split-Path -Parent $script:ff))};if($playlist.Checked){$a+='--yes-playlist';if($range.Text.Trim()){$a+=@('--playlist-items',$range.Text.Trim())}}else{$a+='--no-playlist'};if($speed.SelectedIndex -gt 0){$a+=@('--limit-rate',[string]$speed.SelectedItem)};$a }
 function Audio-Quality{ @('0','320K','256K','192K','128K','96K')[$quality.SelectedIndex] }
 function Add-AudioTasks{ $paths=@(Get-Content -LiteralPath $script:manifest -Encoding UTF8|ForEach-Object{try{$_|ConvertFrom-Json}catch{Say '[Аудио] Не удалось прочитать одну запись файла.'}}|Select-Object -Unique);if($paths.Count -eq 0){throw 'Не получены пути готовых видеофайлов.'};$ext=([string]$audio.SelectedItem).ToLowerInvariant();$q=Audio-Quality;$index=0;foreach($p in $paths){$index++;if(-not (Test-Path -LiteralPath $p -PathType Leaf)){throw "Файл видео не найден: $p"};$out=[IO.Path]::ChangeExtension($p,$ext);if(Test-Path -LiteralPath $out){Say "[ПРОПУСК] Уже существует: $out";continue};$a=@('-hide_banner','-nostdin','-n','-i',$p,'-vn','-map','0:a:0');switch($ext){'mp3'{$a+=@('-c:a','libmp3lame');if($q -eq '0'){$a+=@('-q:a','0')}else{$a+=@('-b:a',$q)}};'m4a'{$a+=@('-c:a','aac','-b:a',$(if($q -eq '0'){'256k'}else{$q}))};'opus'{$a+=@('-c:a','libopus','-b:a',$(if($q -eq '0'){'160k'}else{$q}))};'flac'{$a+=@('-c:a','flac')};'wav'{$a+=@('-c:a','pcm_s16le')}};if(-not $metadata.Checked){$a+=@('-map_metadata','-1')};$tempOut=Join-Path ([IO.Path]::GetDirectoryName($out)) ('.video-audio-'+[guid]::NewGuid().ToString('N')+'.'+$ext);$script:audioTemps.Add($tempOut);$a+=@('-progress','pipe:1','-nostats',$tempOut);Add-Task $script:ff $a "Аудио $index/$($paths.Count): $([IO.Path]::GetFileName($out))" $tempOut $out}}
 function Drain{if(-not $script:job){return};for($i=0;$i -lt 400;$i++){$line=$script:job.Next();if($null -eq $line){break};Say $line;Observe-ToolLine $line;if($line -match '^\[download\]\s+([0-9]+(?:\.[0-9]+)?)%'){$bar.Style='Continuous';$bar.Value=[Math]::Min(100,[int][double]::Parse($Matches[1],[Globalization.CultureInfo]::InvariantCulture));$status.Text=$line.Trim()}elseif($line -match '^\[(Merger|VideoRemuxer|ExtractAudio|Metadata|EmbedSubtitle|ThumbnailsConvertor)\]'){$bar.Style='Marquee';$status.Text=$line}}}
-$timer=New-Object Windows.Forms.Timer;$timer.Interval=180;$timer.Add_Tick({if(-not $script:job){return};try{Drain;if($script:job.Exited){$code=$script:job.Complete();Drain;$script:job.Dispose();$script:job=$null;Say "[КОД ВЫХОДА] $code";if($script:cancelled){Finish-Job $false 'Остановлено пользователем. Частичные файлы сохранены.';return};if($code -eq -1978335189 -and $script:phase -like 'WinGet:*'){Say '[Инструменты] Для этого пакета обновлений нет.';$code=0};if($code -ne 0){Finish-Job $false (Get-JobErrorMessage $code);return};if($script:current.TempPath){if(-not (Test-Path -LiteralPath $script:current.TempPath -PathType Leaf)){throw 'FFmpeg не создал выходной файл.'};[IO.File]::Move($script:current.TempPath,$script:current.FinalPath);Say ('[ГОТОВО] '+$script:current.FinalPath)};if($script:both -and $script:phase -eq 'Загрузка видео'){$script:both=$false;Add-AudioTasks};Next-Task}}catch{if($script:job){try{$script:job.Stop();$script:job.Dispose()}catch{};$script:job=$null};Finish-Job $false $_.Exception.Message}})
-$start.Add_Click({try{Detect;if(-not ($script:yt -and $script:ff -and $script:probe)){throw 'Нужны yt-dlp, FFmpeg и ffprobe. Нажмите Инструменты.'};$u=Valid-Url;Assert-RequestPrerequisites $u;if($playlist.Checked -and [Windows.Forms.MessageBox]::Show($f,'Скачать несколько роликов? Проверьте диапазон и свободное место.','Плейлист','YesNo','Question') -ne 'Yes'){return};if($playlist.Checked -and $name.Text.Trim()){throw 'Для плейлиста оставьте имя пустым, чтобы файлы не конфликтовали.'};if($range.Text.Trim() -and $range.Text -notmatch '^[0-9, :\-]+$'){throw 'Неверный диапазон плейлиста.'};if($format.Text.Trim() -and $format.Text -notmatch '^[A-Za-z0-9+_.,:/\-]+$'){throw 'Введите ID формата, например 137+140.'};$dest=[IO.Path]::GetFullPath($folder.Text.Trim());if(-not [IO.Path]::IsPathRooted($folder.Text.Trim())){throw 'Укажите абсолютный путь.'};[void](New-Item -ItemType Directory -Path $dest -Force);$folder.Text=$dest;$base=$name.Text.Trim();if($base -match '[<>:"/\\|?*%]' -or $base.EndsWith('.') -or $base -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)'){throw 'Недопустимое имя файла.'};$template=if($base){$base+'.%(ext)s'}else{'%(title).150B [%(id)s].%(ext)s'};$a=@(Get-CommonArgs)+@('-P',$dest,'-o',$template);if($metadata.Checked){$a+='--embed-metadata'};if($thumb.Checked){$a+='--write-thumbnail'};if($subs.Checked){if(-not $lang.Text.Trim()){throw 'Укажите языки субтитров.'};$a+=@('--write-subs','--sub-langs',$lang.Text.Trim(),'--convert-subs','srt');if($autosubs.Checked){$a+='--write-auto-subs'}};$script:queue.Clear();$script:both=$mode.SelectedIndex -eq 2;Clean-Manifest;if($mode.SelectedIndex -eq 1){$selector=if($format.Text.Trim()){$format.Text.Trim()}else{'bestaudio/best'};$a+=@('-f',$selector,'-x','--audio-format',([string]$audio.SelectedItem).ToLowerInvariant());if($audio.SelectedItem -notin @('FLAC','WAV')){$a+=@('--audio-quality',(Audio-Quality))};$label='Загрузка аудио'}else{$a+=@(Get-VideoArgs);$label='Загрузка видео';if($script:both){$script:manifest=Join-Path ([IO.Path]::GetTempPath()) ('video-'+[guid]::NewGuid().ToString('N')+'.jsonl');$a+=@('--no-simulate','--print-to-file','after_move:%(filepath)j',$script:manifest)}};Save-Settings;Add-Task $script:yt ($a+@('--',$u)) $label;Start-Queue}catch{Clean-Manifest;ErrorBox $_.Exception.Message}})
-$inspect.Add_Click({try{Detect;if(-not $script:yt){throw 'Не найден yt-dlp.'};$u=Valid-Url;Assert-RequestPrerequisites $u;$script:queue.Clear();$script:both=$false;$a=@(Get-FormatArgs);Add-Task $script:yt ($a+@('--',$u)) 'Получение списка форматов';Start-Queue}catch{ErrorBox $_.Exception.Message}})
+$timer=New-Object Windows.Forms.Timer;$timer.Interval=180;$timer.Add_Tick({if(-not $script:job){return};try{Drain;if($script:job.Exited){$code=$script:job.Complete();Drain;Dispose-MediaJob;$script:job=$null;Say "[КОД ВЫХОДА] $code";if($script:cancelled){Finish-Job $false 'Остановлено пользователем. Частичные файлы сохранены.';return};if($code -eq -1978335189 -and $script:phase -like 'WinGet:*'){Say '[Инструменты] Для этого пакета обновлений нет.';$code=0};if($code -ne 0){Finish-Job $false (Get-JobErrorMessage $code);return};if($script:current.TempPath){if(-not (Test-Path -LiteralPath $script:current.TempPath -PathType Leaf)){throw 'FFmpeg не создал выходной файл.'};[IO.File]::Move($script:current.TempPath,$script:current.FinalPath);Say ('[ГОТОВО] '+$script:current.FinalPath)};if($script:both -and $script:phase -eq 'Загрузка видео'){$script:both=$false;Add-AudioTasks};Next-Task}}catch{if($script:job){try{$script:job.Stop();Dispose-MediaJob}catch{};$script:job=$null};Finish-Job $false $_.Exception.Message}})
+$start.Add_Click({try{Detect;if(-not ($script:yt -and $script:ff -and $script:probe)){throw 'Нужны yt-dlp, FFmpeg и ffprobe. Нажмите Инструменты.'};$u=Valid-Url;Assert-RequestPrerequisites $u;if($playlist.Checked -and [Windows.Forms.MessageBox]::Show($f,'Скачать несколько роликов? Проверьте диапазон и свободное место.','Плейлист','YesNo','Question') -ne 'Yes'){return};if($playlist.Checked -and $name.Text.Trim()){throw 'Для плейлиста оставьте имя пустым, чтобы файлы не конфликтовали.'};if($range.Text.Trim() -and $range.Text -notmatch '^[0-9, :\-]+$'){throw 'Неверный диапазон плейлиста.'};if($format.Text.Trim() -and $format.Text -notmatch '^[A-Za-z0-9+_.,:/\-]+$'){throw 'Введите ID формата, например 137+140.'};$dest=[IO.Path]::GetFullPath($folder.Text.Trim());if(-not [IO.Path]::IsPathRooted($folder.Text.Trim())){throw 'Укажите абсолютный путь.'};[void](New-Item -ItemType Directory -Path $dest -Force);$folder.Text=$dest;$base=$name.Text.Trim();if($base -match '[<>:"/\\|?*%]' -or $base.EndsWith('.') -or $base -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)'){throw 'Недопустимое имя файла.'};$template=if($base){$base+'.%(ext)s'}else{'%(title).150B [%(id)s].%(ext)s'};$grant=Request-BrowserAuthorization $u 'download';$a=@(Get-CommonArgs $grant $u)+@('-P',$dest,'-o',$template);if($metadata.Checked){$a+='--embed-metadata'};if($thumb.Checked){$a+='--write-thumbnail'};if($subs.Checked){if(-not $lang.Text.Trim()){throw 'Укажите языки субтитров.'};$a+=@('--write-subs','--sub-langs',$lang.Text.Trim(),'--convert-subs','srt');if($autosubs.Checked){$a+='--write-auto-subs'}};$script:queue.Clear();$script:both=$mode.SelectedIndex -eq 2;Clean-Manifest;if($mode.SelectedIndex -eq 1){$selector=if($format.Text.Trim()){$format.Text.Trim()}else{'bestaudio/best'};$a+=@('-f',$selector,'-x','--audio-format',([string]$audio.SelectedItem).ToLowerInvariant());if($audio.SelectedItem -notin @('FLAC','WAV')){$a+=@('--audio-quality',(Audio-Quality))};$label='Загрузка аудио'}else{$a+=@(Get-VideoArgs);$label='Загрузка видео';if($script:both){$script:manifest=Join-Path ([IO.Path]::GetTempPath()) ('video-'+[guid]::NewGuid().ToString('N')+'.jsonl');$a+=@('--no-simulate','--print-to-file','after_move:%(filepath)j',$script:manifest)}};Save-Settings;Add-Task $script:yt ($a+@('--',$u)) $label;Start-Queue}catch{Clean-Manifest;Handle-RequestError $_.Exception}})
+$inspect.Add_Click({try{Detect;if(-not $script:yt){throw 'Не найден yt-dlp.'};$u=Valid-Url;Assert-RequestPrerequisites $u;$script:queue.Clear();$script:both=$false;$grant=Request-BrowserAuthorization $u 'formats';$a=@(Get-FormatArgs $grant $u);Add-Task $script:yt ($a+@('--',$u)) 'Получение списка форматов';Start-Queue}catch{Handle-RequestError $_.Exception}})
 $toolsBtn.Add_Click({try{Detect;Say ('yt-dlp: '+$script:yt);Say ('ffmpeg: '+$script:ff);Say ('ffprobe: '+$script:probe);Say ('deno: '+$script:deno);Say ('node: '+$script:node);if($script:runtime){Say ('JS: '+$script:runtime.Name+' '+$script:runtime.Version)};$missing=@();if(-not $script:yt){$missing+='yt-dlp.yt-dlp'};if(-not ($script:ff -and $script:probe)){$missing+='Gyan.FFmpeg'};if(-not $script:runtime){$missing+='DenoLand.Deno'};$action=if($missing.Count){'install'}else{'upgrade'};$ids=if($missing.Count){$missing}else{@('yt-dlp.yt-dlp','Gyan.FFmpeg')+@(if($script:deno){'DenoLand.Deno'})};$prompt=if($missing.Count){'Установить отсутствующие инструменты через WinGet?'}else{'Проверить обновления инструментов через WinGet?'};if([Windows.Forms.MessageBox]::Show($f,($prompt+"`n"+($ids -join "`n")),'Инструменты','YesNo','Question') -ne 'Yes'){return};$wg=Find-Tool 'winget';if(-not $wg){throw 'WinGet не найден. Установите App Installer или положите exe инструментов рядом с приложением.'};$script:queue.Clear();$script:both=$false;foreach($id in $ids){Add-Task $wg @($action,'--id',$id,'-e','--source','winget','--accept-package-agreements','--accept-source-agreements','--disable-interactivity') "WinGet: $id"};Start-Queue}catch{ErrorBox $_.Exception.Message}})
 $paste.Add_Click({try{if([Windows.Forms.Clipboard]::ContainsText()){$url.Text=[Windows.Forms.Clipboard]::GetText().Trim()}}catch{ErrorBox $_.Exception.Message}})
 $browse.Add_Click({$d=New-Object Windows.Forms.FolderBrowserDialog;try{if(Test-Path -LiteralPath $folder.Text){$d.SelectedPath=$folder.Text};if($d.ShowDialog($f) -eq 'OK'){$folder.Text=$d.SelectedPath}}finally{$d.Dispose()}})
@@ -255,8 +366,16 @@ $cancel.Add_Click({if($script:job){$script:cancelled=$true;$script:queue.Clear()
 $mode.Add_SelectedIndexChanged({$v=$mode.SelectedIndex -ne 1;$a=$mode.SelectedIndex -ne 0;$res.Enabled=$v;$container.Enabled=$v;$audio.Enabled=$a;$quality.Enabled=($a -and $audio.SelectedItem -notin @('WAV','FLAC'));$hint.Text=if($mode.SelectedIndex -eq 2){'Видео загружается один раз, отдельный звук создаётся из него.'}elseif($mode.SelectedIndex -eq 1){'Конвертация в MP3/FLAC не улучшает качество источника.'}else{'Совместимый MP4 выбирает H.264/AAC; для 4K лучше MKV.'}})
 $playlist.Add_CheckedChanged({$range.Enabled=$playlist.Checked});$subs.Add_CheckedChanged({$lang.Enabled=$subs.Checked;$autosubs.Enabled=$subs.Checked})
 $audio.Add_SelectedIndexChanged({$quality.Enabled=($mode.SelectedIndex -ne 0 -and $audio.SelectedItem -notin @('WAV','FLAC'))})
-$f.Add_FormClosing({param($sender,$e)if($script:job){if([Windows.Forms.MessageBox]::Show($f,'Остановить текущую операцию и закрыть окно?','Выход','YesNo','Question') -ne 'Yes'){$e.Cancel=$true;return};try{$script:job.Stop();$script:job.Dispose()}catch{};$script:job=$null};$timer.Stop();Clean-Manifest;Clean-AudioTemps;Save-Settings})
+$f.Add_FormClosing({param($sender,$e)if($script:job){if([Windows.Forms.MessageBox]::Show($f,'Остановить текущую операцию и закрыть окно?','Выход','YesNo','Question') -ne 'Yes'){$e.Cancel=$true;return};try{$script:job.Stop();Dispose-MediaJob}catch{};$script:job=$null};$timer.Stop();Clean-Manifest;Clean-AudioTemps;Save-Settings})
+$useBrowser.Add_CheckedChanged({$authBrowser.Enabled=$useBrowser.Checked;$authProfile.Enabled=$useBrowser.Checked;$authBrowse.Enabled=$useBrowser.Checked})
+$authBrowse.Add_Click({
+    $picker=New-Object Windows.Forms.FolderBrowserDialog
+    $picker.Description='Выберите папку профиля браузера, где вы уже вошли в YouTube. Cookies будут прочитаны только после отдельного согласия на операцию.'
+    $picker.ShowNewFolderButton=$false
+    try{if($picker.ShowDialog($f) -eq 'OK'){$authProfile.Text=$picker.SelectedPath}}finally{$picker.Dispose()}
+})
+$authBrowser.Enabled=$false;$authProfile.Enabled=$false;$authBrowse.Enabled=$false
 $audio.Enabled=$false;$quality.Enabled=$false;$range.Enabled=$false;$lang.Enabled=$false;$autosubs.Enabled=$false
-Detect;Say 'Вставьте ссылку, выберите режим и папку. Для просмотра доступных дорожек нажмите «Форматы».';Say 'Программа не добавляет учётные данные, не обходит DRM и не отключает защиту Windows.'
+Detect;Say 'Вставьте ссылку, выберите режим и папку. Для просмотра доступных дорожек нажмите «Форматы».';Say 'Вход из браузера используется только после отдельного согласия на вкладке «Авторизация». DRM не обходится.'
 if ($NoShow) { return }
 $timer.Start();[void]$f.ShowDialog();$timer.Dispose();$f.Dispose()

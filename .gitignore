@@ -14,3 +14,10 @@
 *.log
 .env
 settings.json
+
+cookies*.txt
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm

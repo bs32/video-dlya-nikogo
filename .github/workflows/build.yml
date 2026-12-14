@@ -44,6 +44,9 @@ jobs:
       - name: Test runtime checks and actionable errors
         shell: powershell
         run: tools/Test-Diagnostics.ps1
+      - name: Test consent and session privacy without browser access
+        shell: powershell
+        run: tools/Test-Authorization.ps1
       - name: Test three modes and preservation of existing files
         shell: powershell
         timeout-minutes: 5
