@@ -47,6 +47,9 @@ jobs:
       - name: Test consent and session privacy without browser access
         shell: powershell
         run: tools/Test-Authorization.ps1
+      - name: Test metadata titles and filenames
+        shell: powershell
+        run: tools/Test-Titles.ps1 -TestFile "$env:RUNNER_TEMP\fixture.mp4"
       - name: Test three modes and preservation of existing files
         shell: powershell
         timeout-minutes: 5

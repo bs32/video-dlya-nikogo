@@ -5,9 +5,9 @@ function Assert($condition,$message){if(-not $condition){throw $message}}
 $savedRuntime=$script:runtime
 $scratch=Join-Path ([IO.Path]::GetTempPath()) ('Video-diagnostics-'+[guid]::NewGuid().ToString('N'))
 try{
-    Assert (Is-YoutubeUrl 'https://youtu.be/example') 'Short link not recognized.'
-    Assert (Is-YoutubeUrl 'https://www.youtube.com/watch?v=example') 'Site host not recognized.'
-    Assert (-not (Is-YoutubeUrl 'https://youtube.com.example.org/test')) 'Unrelated host incorrectly matched.'
+    Assert (Test-NeedsJsRuntime 'https://youtu.be/example') 'Short link not recognized.'
+    Assert (Test-NeedsJsRuntime 'https://www.youtube.com/watch?v=example') 'Site host not recognized.'
+    Assert (-not (Test-NeedsJsRuntime 'https://youtube.com.example.org/test')) 'Unrelated host incorrectly matched.'
     $script:runtime=$null
     $blocked=$false;try{Assert-RequestPrerequisites 'https://www.youtube.com/watch?v=example'}catch{$blocked=$true}
     Assert $blocked 'Site request started without a supported runtime.'
