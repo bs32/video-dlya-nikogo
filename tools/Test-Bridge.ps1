@@ -13,6 +13,8 @@ $json='{"version":1,"action":"session","url":"https://media.example.org/watch","
 function Native-Message([string]$message,[string]$origin){
     $info=New-Object Diagnostics.ProcessStartInfo($exe,$origin)
     $info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardInput=$true;$info.RedirectStandardOutput=$true
+    # Native messaging is binary framed UTF-8; a console-dependent BOM corrupts its length prefix.
+    $info.StandardInputEncoding=New-Object Text.UTF8Encoding($false)
     $process=New-Object Diagnostics.Process;$process.StartInfo=$info
     try{
         [void]$process.Start();[VideoBridge.Protocol]::Write($process.StandardInput.BaseStream,$message);$process.StandardInput.Close()
